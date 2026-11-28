@@ -24783,6 +24783,62 @@ static void ios_fft_arena_patch( char *base, const IMAGE_NT_HEADERS *nt, const I
     dprintf( 2, "[fft-arena] ml1299 %s: arena 65536 MB -> %llu MB (movabs at rva 0x%lx); ml1298 reserves it real\n",
              exe, (unsigned long long)(arena >> 20), (unsigned long)(a - 2 - (uintptr_t)base) );
 }
+
+/* madeira-doge: MADEIRA_PATCH_RVA for a pure x64 image that runs from its loaded image
+ * (MADEIRA_X64_IMAGE_NOCOPY): the patch in the pool-copy path never sees such an image.
+ * Same spec, "rva:oldhex>newhex[,...]"; a patch applies only where the old bytes match.
+ * Called from map_image_into_view before the image protections are set. God of War
+ * (GoW.exe, build 723, 2026-11-29): its Lua out-of-memory report ends in an int3 at
+ * rva 0x5a6238 that nothing handles, and the game freezes; "5a6238:cc>90" lets the
+ * function return instead. */
+static void ios_patch_rva_nocopy( void *base, size_t image_size, const UNICODE_STRING *nt_name )
+{
+    const char *spec = getenv( "MADEIRA_PATCH_RVA" );
+    const char *p = spec;
+    int n = 0;
+
+    if (!spec || !*spec) return;
+    while (*p && n++ < 8)
+    {
+        char *e;
+        unsigned char ob[64], nb[64];
+        unsigned long rva = strtoul( p, &e, 16 ), olen = 0, nlen = 0;
+        int part;
+        if (e == p || *e != ':') break;
+        p = e + 1;
+        for (part = 0; part < 2; part++)
+        {
+            unsigned char *dst = part ? nb : ob;
+            unsigned long *cnt = part ? &nlen : &olen;
+            for (;;)
+            {
+                int hi = ios_hexval( p[0] ), lo = hi < 0 ? -1 : ios_hexval( p[1] );
+                if (lo < 0 || *cnt >= 64) break;
+                dst[(*cnt)++] = (unsigned char)(hi << 4 | lo);
+                p += 2;
+            }
+            if (!part) { if (*p != '>') break; p++; }
+        }
+        if (olen && olen == nlen && rva + olen <= image_size &&
+            !memcmp( (char *)base + rva, ob, olen ))
+        {
+            char *img = (char *)base + rva;
+            uintptr_t pg = (uintptr_t)img & ~(uintptr_t)host_page_mask;
+            uintptr_t pe = ((uintptr_t)img + olen + host_page_mask) & ~(uintptr_t)host_page_mask;
+            if (!mprotect( (void *)pg, pe - pg, PROT_READ | PROT_WRITE ))
+            {
+                memcpy( img, nb, nlen );
+                dprintf( 2, "[rva-patch] %s rva=0x%lx len=%lu APPLIED to the loaded image (no pool copy)\n",
+                         debugstr_us(nt_name), rva, nlen );
+            }
+            else
+                dprintf( 2, "[rva-patch] %s rva=0x%lx: the page is not writable (errno %d), not patched\n",
+                         debugstr_us(nt_name), rva, errno );
+        }
+        while (*p && *p != ',') p++;
+        while (*p == ',' || *p == ' ') p++;
+    }
+}
 #endif
 
 
@@ -25212,6 +25268,7 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
         static int x64_images;
         view->protect |= VPROT_X64DATA;
         ios_x64nc_note( ptr, total_size );   /* madeira-doge: its data imports get bound too (ios_x64_iat_bind_live_data) */
+        ios_patch_rva_nocopy( ptr, total_size, nt_name );   /* madeira-doge: MADEIRA_PATCH_RVA without a pool copy */
         if (x64_images++ < 64)
             dprintf( 2, "[x64-image] %s %p+0x%lx mapped without a pool copy (pure x64: the emulator runs "
                         "it at the PE VA; MADEIRA_X64_IMAGE_NOCOPY)\n",
@@ -25228,6 +25285,7 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
         {
             view->protect |= VPROT_X64DATA;
             ios_x64nc_note( ptr, total_size );
+            ios_patch_rva_nocopy( ptr, total_size, nt_name );
             if (fit_images++ < 64)
                 dprintf( 2, "[x64-image] %s %p+0x%lx: the JIT pool has %lu MB for the %lu MB copy: running it from the "
                             "loaded image (MADEIRA_X64_IMAGE_NOCOPY_FIT)\n",
