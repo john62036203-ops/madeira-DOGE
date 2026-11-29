@@ -24784,6 +24784,54 @@ static void ios_fft_arena_patch( char *base, const IMAGE_NT_HEADERS *nt, const I
              exe, (unsigned long long)(arena >> 20), (unsigned long)(a - 2 - (uintptr_t)base) );
 }
 
+/* madeira-doge: MADEIRA_DUMP_MODULE + MADEIRA_DUMP_RVA for an image that runs without a
+ * pool copy (the pool path above never sees it). Same "[rva-dump]" lines. */
+static void ios_dump_rva_nocopy( void *base, size_t image_size, const UNICODE_STRING *nt_name )
+{
+    const char *want = getenv( "MADEIRA_DUMP_MODULE" );
+    const char *p = getenv( "MADEIRA_DUMP_RVA" );
+    const char *mn;
+    int n = 0;
+
+    if (!want || !*want || !p || !*p) return;
+    mn = ios_pe_module_name( base, image_size );
+    if (!mn || strcasecmp( mn, want ))
+    {
+        /* an exe has no export name: match the end of its file name instead */
+        char tail[64];
+        size_t wl = strlen( want ), k, cnt = nt_name ? nt_name->Length / sizeof(WCHAR) : 0;
+        if (!wl || wl >= sizeof(tail) || cnt < wl) return;
+        for (k = 0; k < wl; k++) tail[k] = (char)nt_name->Buffer[cnt - wl + k];
+        tail[wl] = 0;
+        if (strcasecmp( tail, want )) return;
+        mn = want;
+    }
+    while (*p && n++ < 8)
+    {
+        char *e;
+        unsigned long rva = strtoul( p, &e, 16 ), len = 0x100, i, j;
+        if (e == p) break;
+        p = e;
+        if (*p == ':') { len = strtoul( p + 1, &e, 16 ); p = e; }
+        if (len > 0x4000) len = 0x4000;
+        if (rva < image_size && len)
+        {
+            const unsigned char *b = (const unsigned char *)base + rva;
+            if (rva + len > image_size) len = image_size - rva;
+            dprintf( 2, "[rva-dump] %s base=%p rva=0x%lx len=0x%lx (no pool copy)\n", mn, base, rva, len );
+            for (i = 0; i < len; i += 32)
+            {
+                char line[128];
+                int o = 0;
+                for (j = i; j < len && j < i + 32; j++)
+                    o += snprintf( line + o, sizeof(line) - o, "%02x", b[j] );
+                dprintf( 2, "[rva-dump] +%lx %s\n", rva + i, line );
+            }
+        }
+        while (*p == ',' || *p == ' ') p++;
+    }
+}
+
 /* madeira-doge: MADEIRA_PATCH_RVA for a pure x64 image that runs from its loaded image
  * (MADEIRA_X64_IMAGE_NOCOPY): the patch in the pool-copy path never sees such an image.
  * Same spec, "rva:oldhex>newhex[,...]"; a patch applies only where the old bytes match.
@@ -25268,7 +25316,8 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
         static int x64_images;
         view->protect |= VPROT_X64DATA;
         ios_x64nc_note( ptr, total_size );   /* madeira-doge: its data imports get bound too (ios_x64_iat_bind_live_data) */
-        ios_patch_rva_nocopy( ptr, total_size, nt_name );   /* madeira-doge: MADEIRA_PATCH_RVA without a pool copy */
+        ios_patch_rva_nocopy( ptr, total_size, nt_name );
+        ios_dump_rva_nocopy( ptr, total_size, nt_name );   /* madeira-doge: MADEIRA_PATCH_RVA without a pool copy */
         if (x64_images++ < 64)
             dprintf( 2, "[x64-image] %s %p+0x%lx mapped without a pool copy (pure x64: the emulator runs "
                         "it at the PE VA; MADEIRA_X64_IMAGE_NOCOPY)\n",
@@ -25286,6 +25335,7 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
             view->protect |= VPROT_X64DATA;
             ios_x64nc_note( ptr, total_size );
             ios_patch_rva_nocopy( ptr, total_size, nt_name );
+        ios_dump_rva_nocopy( ptr, total_size, nt_name );
             if (fit_images++ < 64)
                 dprintf( 2, "[x64-image] %s %p+0x%lx: the JIT pool has %lu MB for the %lu MB copy: running it from the "
                             "loaded image (MADEIRA_X64_IMAGE_NOCOPY_FIT)\n",
