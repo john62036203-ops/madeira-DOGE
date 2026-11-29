@@ -3683,9 +3683,9 @@ struct LibraryDetail: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge: MADEIRA_PATCH_RVA for an image without a pool copy (virtual_ios.c ios_patch_rva_nocopy)
-                    Toggle("God of War: keep running after a script memory error (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PATCH_RVA") == "5a6238:cc>90" }, set: { setBCDKey("env.MADEIRA_PATCH_RVA", $0 ? "5a6238:cc>90" : "") }))
-                    if bcd.value("env.MADEIRA_PATCH_RVA") == "5a6238:cc>90" {
-                        Text("The game sometimes freezes for good in a fight: an enemy's script runs out of its small memory area, the game reports it and then stops itself on purpose (log: Lua out of memory for WAD ...). With this on the stop is removed, so the game carries on after the report. Untested: that enemy may behave oddly, or the game may crash there instead of freezing. Only this version of GoW.exe is changed.")
+                    Toggle("God of War: keep running after a script memory error (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PATCH_RVA").contains("5a623") }, set: { setBCDKey("env.MADEIRA_PATCH_RVA", $0 ? "5a6234:e8dfb0ffcc488bc3>e8dfb0ff90488bc3,63d626:b87000cc33c0488b>b870009033c0488b" : "") }))
+                    if bcd.value("env.MADEIRA_PATCH_RVA").contains("5a623") {
+                        Text("The game sometimes freezes for good in a fight: an enemy's script runs out of its small memory area, the game reports it and then stops itself on purpose (log: Lua out of memory for WAD ...). With this on that stop and the one in the following \"Unrecoverable Lua error\" report are removed, so the game carries on after the reports. Untested: that enemy may behave oddly, or the game may crash there instead of freezing. Only this version of GoW.exe is changed.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("God of War: ignore bad exposure readings (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_GOW_EXPOSURE_FILTER") == "1" }, set: { setBCDKey("env.MADEIRA_GOW_EXPOSURE_FILTER", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
