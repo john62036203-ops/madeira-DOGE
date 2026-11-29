@@ -3796,7 +3796,7 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                         if (gregs[gi] >= slimit && gregs[gi] < sbase) { rsp = gregs[gi]; break; }
                     {
                         extern unsigned long long ios_jit_module_base_for_va(unsigned long long va, unsigned long long *size_out);
-                        static uint64_t stack_buf[512];
+                        static uint64_t stack_buf[4096];   /* madeira-doge: 32 KB, the frames under an exception dispatch (Onimusha demo 0xe0434352, build 724: 512 qwords ended inside the dispatcher) */
                         int cand;
                         for (cand = -1; cand < 16 && hits == 0; cand++)
                         {
@@ -3807,9 +3807,15 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                                 try_sp >= 0x800000000000ULL) continue;
                             if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)try_sp,
                                     sizeof(stack_buf), (mach_vm_address_t)stack_buf, &got_sb ) != KERN_SUCCESS ||
-                                got_sb < 64) continue;
+                                got_sb < 64)
+                            {   /* madeira-doge: the long read crossed the stack's end; the 4 KB of before */
+                                got_sb = 0;
+                                if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)try_sp,
+                                        512 * sizeof(stack_buf[0]), (mach_vm_address_t)stack_buf, &got_sb ) != KERN_SUCCESS ||
+                                    got_sb < 64) continue;
+                            }
                             nw = (int)(got_sb / 8);
-                            for (wi = 0; wi < nw && hits < 24; wi++)
+                            for (wi = 0; wi < nw && hits < 64; wi++)
                             {
                                 uint64_t v = stack_buf[wi];
                                 unsigned long long msz = 0;
@@ -3842,7 +3848,7 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                                     ios_guest_call_dump( v, call_length, call_relative, kind[0] == 'C',
                                                          wi * 8, rip, cur_teb->Peb );
                                 }
-                                if (kind[0] == ' ' && hits >= 8) continue;   /* keep the log honest but bounded */
+                                if (kind[0] == ' ' && (hits >= 8 || wi >= 512)) continue;   /* keep the log honest but bounded */
                                 /* name via export directory of the map view */
                                 {
                                     const unsigned char *mb = (const unsigned char *)(uintptr_t)mbase;

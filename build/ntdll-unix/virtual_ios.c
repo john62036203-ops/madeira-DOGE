@@ -26169,8 +26169,8 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
 done:
     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
     if (needs_close) close( unix_handle );
-    if (res) dprintf(2, "[map-sec] virtual_map_section handle=%p prot=0x%x size=%p -> 0x%x\n",
-                     handle, (unsigned)protect, (void *)size, res);
+    if (res) dprintf(2, "[map-sec] virtual_map_section handle=%p prot=0x%x size=%p base=%p type=0x%x -> 0x%x\n",
+                     handle, (unsigned)protect, (void *)size, base, (unsigned)alloc_type, res);
     return res;
 }
 
