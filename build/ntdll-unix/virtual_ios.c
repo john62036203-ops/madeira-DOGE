@@ -15302,11 +15302,63 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image 
  * "?" on any malformed/absent header. `image_base` must be the READABLE
  * mapped PE (RVA==offset). Not thread-safe on the returned pointer's contents,
  * but names live in the image's read-only .rdata so they're stable. */
+/* madeira-doge (from BCD 0.1.626/0.1.724, ios_pe_module_name_safe): the same answer as ios_pe_module_name for a
+ * readable image, every read through the kernel (ios_safe_read) into the caller's buffer, "?" where a plain load
+ * would have faulted (an image unmapped or mid-protection-change; BCD: Tomb Raider GOTY took a BUS fault here).
+ * Used only with env.MADEIRA_SAFE_MODULE_NAME = 1. */
+static const char *ios_pe_module_name_safe( const void *image_base, size_t image_size, char *out, size_t out_size )
+{
+    uintptr_t b = (uintptr_t)image_base;
+    unsigned char mz[2], pe[0x90];
+    uint32_t lfanew = 0, exp_rva = 0, name_rva = 0;
+    size_t cap, copied = 0;
+
+    if (!b || image_size < 0x100 || out_size < 2) return "?";
+    if (!ios_safe_read( b, mz, 2 ) || mz[0] != 'M' || mz[1] != 'Z') return "?";
+    if (!ios_safe_read( b + 0x3c, &lfanew, 4 ) || (size_t)lfanew + 0x90 > image_size) return "?";
+    if (!ios_safe_read( b + lfanew, pe, sizeof(pe) ) || pe[0] != 'P' || pe[1] != 'E') return "?";
+    if ((pe[0x18] | (pe[0x19] << 8)) != 0x20b) return "?";
+    memcpy( &exp_rva, pe + 0x88, 4 );
+    if (!exp_rva || (size_t)exp_rva + 0x10 > image_size) return "?";
+    if (!ios_safe_read( b + exp_rva + 0x0c, &name_rva, 4 )) return "?";
+    if (!name_rva || (size_t)name_rva + 1 > image_size) return "?";
+    cap = image_size - name_rva;
+    if (cap > 64) cap = 64;
+    if (cap > out_size - 1) cap = out_size - 1;
+    while (copied < cap)
+    {
+        uintptr_t at = b + name_rva + copied;
+        size_t chunk = 0x4000 - (at & 0x3fff);
+        if (chunk > cap - copied) chunk = cap - copied;
+        if (!ios_safe_read( at, out + copied, chunk )) return "?";
+        if (memchr( out + copied, 0, chunk )) return out;
+        copied += chunk;
+    }
+    return "?";
+}
+
 const char *ios_pe_module_name( const void *image_base, size_t image_size )
 {
     const unsigned char *b = image_base;
     uint32_t lfanew, exp_rva, name_rva;
     const unsigned char *pe;
+
+    /* madeira-doge: env.MADEIRA_SAFE_MODULE_NAME = 1 reads through the kernel (see above); unset: unchanged. */
+    {
+        static int safe_name = -1;
+        static __thread char safe_ring[4][65];
+        static __thread unsigned int safe_slot;
+        if (safe_name < 0)
+        {
+            const char *e = getenv( "MADEIRA_SAFE_MODULE_NAME" );
+            safe_name = (e && e[0] == '1') ? 1 : 0;
+        }
+        if (safe_name)
+        {
+            char *out = safe_ring[safe_slot++ & 3];
+            return ios_pe_module_name_safe( image_base, image_size, out, sizeof(safe_ring[0]) );
+        }
+    }
 
     if (!b || image_size < 0x100) return "?";
     if (b[0] != 'M' || b[1] != 'Z') return "?";

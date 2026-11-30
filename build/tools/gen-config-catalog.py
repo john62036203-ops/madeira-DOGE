@@ -261,6 +261,12 @@ OVERLAY = {
                         "decides, as on Windows). Before, a 64-bit game loading a module without NX_COMPAT beside a 32-bit launcher "
                         "turned DEP off session-wide and every 32-bit image was copied into the JIT pool (about 50 MB for Ubisoft "
                         "Connect). [dep-caller] logs the first refusal. Read once per session."},
+    "env.MADEIRA_SAFE_MODULE_NAME": {"category": "Wine core (ntdll)", "title": "Read DLL names without faulting",
+                "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/virtual_ios.c"],
+                "note": "madeira-doge (BCD 0.1.724; opt-in here). 1: when Madeira names a loaded DLL for its own bookkeeping and "
+                        "log lines (pool copies, protection changes), the export directory is read through the kernel, so an "
+                        "image that was just unmapped or is mid-protection-change gives \"?\" instead of a fault that ends the "
+                        "game (BCD: Tomb Raider GOTY). Unset: plain reads, as before. Read once per session."},
     "env.MADEIRA_PROC_SLOT_REUSE": {"category": "Wine core (ntdll)", "title": "Reuse exited children's master-socket slots",
                 "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/server_ios.c"],
                 "note": "madeira-doge (upstream Madeira PR #609; opt-in here). 1: a child process takes the first master-socket "
