@@ -17,6 +17,13 @@ dark picture again) the wrong result came as first -0.52..-0.66, third 2037..240
 that run and the others still had the first value at 1.7 or more, so the first value decides and the third only keeps
 unrelated 16-byte readbacks out.
 
+2026-12-01 (build 732, 1024x576, a dark interior, 8449 maps logged with the filter off): in a dark scene the wrong
+result's first value climbs with the darkness, -0.3 -> 0.5 -> 0.8 (up to about 1.2), while its third stays 1130..1240;
+those passed the "first < 0.5" test, so the picture flickered and stayed dark indoors. Normal results there: first
+9.5..12, third 2230..3370. Normal results can also have a low first value in a bright scene (1.2..1.7 with the third at
+6500..11000), so the first value alone cannot decide. The window is now: first < 0.9 with third 500..3000, or first < 3
+with third 500..1500. The lowest third seen on a normal result is 1749 (first 1.71).
+
 Applied by tools/build-d3d11-dll.sh to its copy of the sources, AFTER tools/patch-dxmt-rb-map-log.py (argument: that d3d11
 directory). Source-built d3d11 only (env.MADEIRA_D3D11_SRC = 1). Idempotent; fails by name if the anchor moved.
 """
@@ -38,7 +45,8 @@ NEW = OLD + """          /* madeira-doge: gow exposure filter (tools/patch-dxmt-
               float exp_v[4];
               std::memcpy(exp_v, staging->mappedImmediateMemory(), 16);
               const bool exp_bad =
-                  exp_v[0] > -1.5f && exp_v[0] < 0.5f && exp_v[2] > 500.0f && exp_v[2] < 3000.0f;
+                  (exp_v[0] > -1.5f && exp_v[0] < 0.9f && exp_v[2] > 500.0f && exp_v[2] < 3000.0f) ||
+                  (exp_v[0] > -1.5f && exp_v[0] < 3.0f && exp_v[2] > 500.0f && exp_v[2] < 1500.0f);
               exp_maps++;
               if (exp_bad) {
                 if (exp_have) {
