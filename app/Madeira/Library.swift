@@ -3735,6 +3735,18 @@ struct LibraryDetail: View {
                         Text("When Madeira looks up the name of a loaded DLL (for its JIT pool copies and log lines), it reads it in a way that cannot fault, so a DLL that the game has just unloaded or is changing the protection of no longer crashes the game (from BCD; fixed a crash in Tomb Raider). Slightly slower DLL loading. Turn it off if anything changes for the worse.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge upstream Madeira PR #658: opt-in (signal_arm64_ios.c signal_set_full_context)
+                    Toggle("Faster return into translated code after exceptions (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_EMU_BOUNCE_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_EMU_BOUNCE_FASTPATH", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_EMU_BOUNCE_FASTPATH") == "1" {
+                        Text("When the game resumes x86 code after an exception handler or a changed thread context, Madeira returns straight to it instead of sending itself a signal first (from upstream Madeira PR #658, not merged there yet). Can lower CPU load in games that do this many times a second; no effect on others. Untested on this phone: turn it off if the game crashes or hangs.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge idea from upstream Madeira PR #656: opt-in (wineserver mach_ios.c send_thread_signal)
+                    Toggle("Cheaper thread wake-ups in the Wine server (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_SIGPORT_CACHE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" {
+                        Text("The Wine server keeps the handle it uses to wake each game thread instead of looking it up and dropping it again on every wake-up, which saves two system calls each time (idea from upstream Madeira PR #656, not merged there yet). Can lower CPU load in games with many thread wake-ups. Untested on this phone: turn it off if the game hangs or threads stop responding.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge NutsEmu 1748 patches (LGPL): per-game, in the game's own file
                     Toggle("Threads keep their priority when they yield (NutsEmu, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_YIELD_KEEP_PRIO") == "1" }, set: { setBCDKey("env.MADEIRA_YIELD_KEEP_PRIO", $0 ? "1" : "") }))
                     if bcd.value("env.MADEIRA_YIELD_KEEP_PRIO") == "1" {

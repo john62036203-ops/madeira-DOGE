@@ -267,6 +267,19 @@ OVERLAY = {
                         "log lines (pool copies, protection changes), the export directory is read through the kernel, so an "
                         "image that was just unmapped or is mid-protection-change gives \"?\" instead of a fault that ends the "
                         "game (BCD: Tomb Raider GOTY). Unset: plain reads, as before. Read once per session."},
+    "env.MADEIRA_EMU_BOUNCE_FASTPATH": {"category": "Wine core (ntdll)", "title": "Fastpath return for KiUserEmulationDispatcher bounces",
+                "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/signal_arm64_ios.c"],
+                "note": "madeira-doge (upstream Madeira PR #658; opt-in here). 1: a context restore that resumes x86 guest code "
+                        "(NtContinue / SetThreadContext bounced through KiUserEmulationDispatcher) fixes the syscall frame up "
+                        "so the dispatcher returns through the userspace ret-x16 path instead of raise(SIGUSR2). Logs "
+                        "[emu-bounce] once. Unset: the signal path, as before. Read once per session."},
+    "env.MADEIRA_SRV_SIGPORT_CACHE": {"category": "Wine server", "title": "Wine server keeps thread send rights between wakes",
+                "kind": "bool", "default": "0", "sources": ["build/wineserver/mach_ios.c"],
+                "note": "madeira-doge (idea from upstream Madeira PR #656; opt-in here). 1: send_thread_signal keeps each client "
+                        "thread's Mach send right in a 256-slot table instead of mach_port_extract_right + mach_port_deallocate "
+                        "on every APC/wake. A right that answers ESRCH is dropped and looked up again once before the thread is "
+                        "treated as dead. Logs [srv-sigport] once. Unset: extract and deallocate per wake, as before. Read once "
+                        "per session."},
     "env.MADEIRA_PROC_SLOT_REUSE": {"category": "Wine core (ntdll)", "title": "Reuse exited children's master-socket slots",
                 "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/server_ios.c"],
                 "note": "madeira-doge (upstream Madeira PR #609; opt-in here). 1: a child process takes the first master-socket "

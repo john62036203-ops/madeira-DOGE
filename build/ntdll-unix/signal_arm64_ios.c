@@ -9528,6 +9528,20 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
             }
             frame->sp = (ULONG_PTR)user_context;
             frame->pc = (ULONG_PTR)IOS_PFUNC(KiUserEmulationDispatcher);
+            {   /* madeira-doge (upstream Madeira PR #658; opt-in here): env.MADEIRA_EMU_BOUNCE_FASTPATH = 1.
+                 * KiUserEmulationDispatcher reads CONTEXT from SP and does not consume
+                 * x16/x17, so the fixup lets __wine_syscall_dispatcher_return take the
+                 * userspace ret-x16 fastpath instead of raise(SIGUSR2). Unset: as before. */
+                static int mad_emu_fast = -1;
+                if (mad_emu_fast < 0)
+                {
+                    const char *mad_e = getenv( "MADEIRA_EMU_BOUNCE_FASTPATH" );
+                    mad_emu_fast = (mad_e && mad_e[0] == '1');
+                    if (mad_emu_fast)
+                        dprintf( 2, "[emu-bounce] madeira-doge fastpath on (KiUserEmulationDispatcher resumes skip SIGUSR2)\n" );
+                }
+                if (mad_emu_fast) syscall_frame_fixup_for_fastpath( frame );
+            }
         }
     }
     return status;

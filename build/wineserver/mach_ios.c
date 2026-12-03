@@ -29,6 +29,9 @@
 #include <stdarg.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <stdlib.h>    /* madeira-doge: getenv, MADEIRA_SRV_SIGPORT_CACHE */
+#include <stdint.h>
+#include <pthread.h>
 #include <fcntl.h>   /* ml1003: O_RDONLY for the escape-hatch read */
 #ifdef HAVE_SYS_SYSCTL_H
 #include <sys/sysctl.h>
@@ -383,7 +386,65 @@ int send_thread_signal( struct thread *thread, int sig )
     {
         mach_msg_type_name_t type;
         mach_port_t port;
+        /* madeira-doge (idea from upstream Madeira PR #656, ml2310; opt-in here):
+         * env.MADEIRA_SRV_SIGPORT_CACHE = 1 keeps the send right of a client thread
+         * between wakes instead of extracting and deallocating it on every one (two
+         * Mach calls per APC/wake). Upstream stores it in struct thread; that struct
+         * lives in the wine submodule, so here it is a small table keyed by the
+         * thread object and its tid. A right whose thread died answers ESRCH: the
+         * slot is dropped and the right is extracted afresh once before the thread
+         * is declared dead, so a reused thread object or tid cannot be mistaken for
+         * a dead thread. Unset: the code below is exactly what it was. */
+        enum { MAD_SPC_SLOTS = 256 };
+        static struct { struct thread *thr; int tid; mach_port_t port; } mad_spc[MAD_SPC_SLOTS];
+        static pthread_mutex_t mad_spc_lock = PTHREAD_MUTEX_INITIALIZER;
+        static int mad_spc_on = -1;
 
+        if (mad_spc_on < 0)
+        {
+            const char *mad_e = getenv( "MADEIRA_SRV_SIGPORT_CACHE" );
+            mad_spc_on = (mad_e && mad_e[0] == '1');
+            if (mad_spc_on) fprintf( stderr, "[srv-sigport] madeira-doge send-right cache on (%d slots)\n", (int)MAD_SPC_SLOTS );
+        }
+        if (mad_spc_on)
+        {
+            unsigned int mad_i = (unsigned int)(((uintptr_t)thread >> 4) ^ ((uintptr_t)thread >> 12)) % MAD_SPC_SLOTS;
+            int mad_cached = 0;
+
+            pthread_mutex_lock( &mad_spc_lock );
+            if (mad_spc[mad_i].port && mad_spc[mad_i].thr == thread && mad_spc[mad_i].tid == (int)thread->unix_tid)
+            {
+                ret = __pthread_kill( mad_spc[mad_i].port, sig );
+                mad_cached = 1;
+                if (ret == -1 && errno == ESRCH)   /* dead right: drop it and look the thread up again */
+                {
+                    mach_port_deallocate( mach_task_self(), mad_spc[mad_i].port );
+                    mad_spc[mad_i].port = 0; mad_spc[mad_i].thr = NULL;
+                    mad_cached = 0;
+                }
+            }
+            if (!mad_cached)
+            {
+                ret = -1;
+                if (!mach_port_extract_right( process_port, thread->unix_tid,
+                                              MACH_MSG_TYPE_COPY_SEND, &port, &type ))
+                {
+                    ret = __pthread_kill( port, sig );
+                    if (ret == -1 && errno == ESRCH)
+                        mach_port_deallocate( mach_task_self(), port );
+                    else
+                    {
+                        int mad_err = errno;
+                        if (mad_spc[mad_i].port) mach_port_deallocate( mach_task_self(), mad_spc[mad_i].port );
+                        mad_spc[mad_i].thr = thread; mad_spc[mad_i].tid = (int)thread->unix_tid; mad_spc[mad_i].port = port;
+                        errno = mad_err;
+                    }
+                }
+                else errno = ESRCH;
+            }
+            pthread_mutex_unlock( &mad_spc_lock );
+        }
+        else
         if (!mach_port_extract_right( process_port, thread->unix_tid,
                                       MACH_MSG_TYPE_COPY_SEND, &port, &type ))
         {
