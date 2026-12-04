@@ -3741,6 +3741,12 @@ struct LibraryDetail: View {
                         Text("When the game resumes x86 code after an exception handler or a changed thread context, Madeira returns straight to it instead of sending itself a signal first (from upstream Madeira PR #658, not merged there yet). Can lower CPU load in games that do this many times a second; no effect on others. Untested on this phone: turn it off if the game crashes or hangs.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge BCD 0.1.1000: opt-in (env_ios.c set_process_name)
+                    Toggle("Keep the app's own process name (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_KEEP_PROGNAME") == "1" }, set: { setBCDKey("env.MADEIRA_KEEP_PROGNAME", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_KEEP_PROGNAME") == "1" {
+                        Text("Windows programs no longer rename the iOS process after themselves when they start (from BCD 0.1.1000). iOS keeps only a pointer to that name, and it can be left pointing at freed memory once a launcher or helper program has gone, which system code may then read. Might prevent rare crashes in games that start through a launcher or run helper programs; no effect on speed. Untested on this phone.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge idea from upstream Madeira PR #656: opt-in (wineserver mach_ios.c send_thread_signal)
                     Toggle("Cheaper thread wake-ups in the Wine server (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_SIGPORT_CACHE", $0 ? "1" : "") }))
                     if bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" {

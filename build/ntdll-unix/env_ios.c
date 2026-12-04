@@ -508,7 +508,13 @@ static void set_process_name( const char *name )
     if ((p = strrchr( name, '\\' ))) name = p + 1;
     if ((p = strrchr( name, '/' ))) name = p + 1;
 #ifdef HAVE_SETPROGNAME
-    setprogname( name );
+    {   /* madeira-doge (BCD 0.1.1000; opt-in here): env.MADEIRA_KEEP_PROGNAME = 1 leaves the host's
+         * program name alone. Every Wine process is a set of threads in the one iOS process, and
+         * Darwin's setprogname keeps the pointer it is given, so a guest's argv that goes away
+         * leaves native readers of getprogname() with a dangling pointer. Unset: as before. */
+        const char *mad_e = getenv( "MADEIRA_KEEP_PROGNAME" );
+        if (!(mad_e && mad_e[0] == '1')) setprogname( name );
+    }
 #endif
 #ifdef HAVE_PRCTL
 #ifndef PR_SET_NAME

@@ -273,6 +273,12 @@ OVERLAY = {
                         "(NtContinue / SetThreadContext bounced through KiUserEmulationDispatcher) fixes the syscall frame up "
                         "so the dispatcher returns through the userspace ret-x16 path instead of raise(SIGUSR2). Logs "
                         "[emu-bounce] once. Unset: the signal path, as before. Read once per session."},
+    "env.MADEIRA_KEEP_PROGNAME": {"category": "Wine core (ntdll)", "title": "Guest programs do not rename the host process",
+                "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/env_ios.c"],
+                "note": "madeira-doge (BCD 0.1.1000; opt-in here). 1: set_process_name skips setprogname, so the iOS process "
+                        "keeps its own name. Darwin keeps the pointer it is given, and a guest's argv that goes away leaves "
+                        "native readers of getprogname() with a dangling pointer. Unset: setprogname, as before. Read when "
+                        "each program starts."},
     "env.MADEIRA_SRV_SIGPORT_CACHE": {"category": "Wine server", "title": "Wine server keeps thread send rights between wakes",
                 "kind": "bool", "default": "0", "sources": ["build/wineserver/mach_ios.c"],
                 "note": "madeira-doge (idea from upstream Madeira PR #656; opt-in here). 1: send_thread_signal keeps each client "
