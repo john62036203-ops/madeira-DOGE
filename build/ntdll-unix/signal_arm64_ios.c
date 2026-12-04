@@ -7533,9 +7533,23 @@ dispatch_guest_fault:
                                     {
                                         if (stk[tk] < 0x10000 || (stk[tk] >> 47)) continue;
                                         tg = 0;
-                                        if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)stk[tk], 256,
-                                                (mach_vm_address_t)tb, &tg ) != KERN_SUCCESS || tg != 256) continue;
-                                        for (ti = 0; ti < 256 && tb[ti] >= 0x20 && tb[ti] < 0x7f; ti++) tx[ti] = (char)tb[ti];
+                                        /* madeira-doge: 768 bytes and line breaks kept as " | ": God of War's
+                                         * Lua panic text is "Running VM x: Unrecoverable Lua error\n<reason>\n"
+                                         * and the reason was cut off at the first line break (build 740). */
+                                        if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)stk[tk], sizeof(tb),
+                                                (mach_vm_address_t)tb, &tg ) != KERN_SUCCESS || tg != sizeof(tb))
+                                        {
+                                            tg = 0;
+                                            memset( tb, 0, sizeof(tb) );
+                                            if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)stk[tk], 256,
+                                                    (mach_vm_address_t)tb, &tg ) != KERN_SUCCESS || tg != 256) continue;
+                                        }
+                                        for (ti = 0; ti < (int)sizeof(tb); ti++)
+                                        {
+                                            if (tb[ti] == '\n' || tb[ti] == '\r' || tb[ti] == '\t') tx[ti] = '|';
+                                            else if (tb[ti] >= 0x20 && tb[ti] < 0x7f) tx[ti] = (char)tb[ti];
+                                            else break;
+                                        }
                                         tx[ti] = 0;
                                         if (ti >= 4) dprintf( STDERR_FILENO, "[rsp-trunc]   text at stack[%d]=%llx: %s\n",
                                                               tk, (unsigned long long)stk[tk], tx );
