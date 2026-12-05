@@ -21118,11 +21118,14 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
          * top-of-space tenant from ml106) stay below 464G-64K; only the PA
          * 16GB/32GB pool reserves may use the slots above. */
         int ceiling_relaxable = 0;
+        int ceiling_applied = 0;          /* madeira-doge: our ceiling narrowed this request */
+        ULONG_PTR relax_floor = 0;        /* madeira-doge: caller's limit_low kept on the unclamped retry */
         void *wow_hi_start = NULL, *wow_hi_end = NULL;   /* madeira-bcd: band above the 32-bit windows */
         if (ios_furniture_ceiling && !limit_high && size < 0x400000000ULL &&
             (void *)ios_furniture_ceiling < end)
         {
             end = (void *)ios_furniture_ceiling;
+            ceiling_applied = 1;
             /* Relaxable when the only *effective* constraint is ours. ml119
              * BUG: the first cut used !limit_low, so a caller passing a small
              * non-zero limit_low (<= address_space_start, i.e. not actually
@@ -21389,8 +21392,32 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
              * ceiling_relaxable, so its contract still holds. */
             if (!ceiling_relaxable)
             {
-                ios_af_set( 2, ios_scan_fail_errno, ios_scan_fail_addr, size );
-                return STATUS_NO_MEMORY;
+                /* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 751, log 20:39): the
+                 * per-thread 64-bit stacks ask for "anywhere above 4 GB" (limit_low = limit_4g, no
+                 * limit_high). That floor made the request not relaxable, so once the space below
+                 * our ceiling was full a 1 MB stack got STATUS_NO_MEMORY while every other
+                 * allocation was placed above the ceiling; xinput's update thread could not be
+                 * created and the game's main thread waited for it for good. The ceiling is the
+                 * only limit in the way here, so drop it and keep the caller's floor (checked on
+                 * the address the kernel picks). MADEIRA_STACK_CEILING_RELAX=0: fail as before. */
+                static int floor_relax = -1;
+                static unsigned long fr_n;
+
+                if (floor_relax < 0)
+                {
+                    const char *fe = getenv( "MADEIRA_STACK_CEILING_RELAX" );
+                    floor_relax = !(fe && fe[0] == '0');
+                }
+                if (!(floor_relax && ceiling_applied && !limit_high && limit_low && limit_low <= limit_4g))
+                {
+                    ios_af_set( 2, ios_scan_fail_errno, ios_scan_fail_addr, size );
+                    return STATUS_NO_MEMORY;
+                }
+                relax_floor = limit_low;
+                if (++fr_n <= 8 || !(fr_n % 64))
+                    dprintf( 2, "[va-scan] madeira-doge #%lu: 0x%lx bytes with a %p floor did not fit below the"
+                                " ceiling %p; the ceiling is ours, placing it above instead of failing\n",
+                             fr_n, (unsigned long)size, (void *)limit_low, (void *)ios_furniture_ceiling );
             }
             start = address_space_start;
             end = min( user_space_limit, host_addr_space_limit );
@@ -21408,6 +21435,12 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
                 return status;
             }
             TRACE( "got mem with anon mmap %p-%p\n", ptr, (char *)ptr + size );
+            if (relax_floor && (ULONG_PTR)ptr < relax_floor)   /* madeira-doge: the caller's floor still holds */
+            {
+                munmap( ptr, view_size );
+                ios_af_set( 2, ENOMEM, ptr, size );
+                return STATUS_NO_MEMORY;
+            }
             /* ml132: keep spill out of the proven pool slots — see ios_spill_cap.
              * Bounded retries, then accept: never fail an allocation for this. */
             if (ios_spill_cap && spill_tries < 8 &&
