@@ -9288,6 +9288,32 @@ void *anon_mmap_alloc( size_t size, int prot )
                     " (rx=%p rw=%p size=0x%lx) — rejecting, try %d\n",
                  ret, (unsigned long)size, prot, ios_jit_rx_base_global,
                  ios_jit_rw_base_global, (unsigned long)ios_jit_pool_size_global, nheld + 1 );
+        {   /* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 749, log 19:27): with a split
+             * pool the part between its two regions (ios_jit_hole_off..ios_jit_hole_end) is not pool
+             * memory, and free space can appear in it after the pool was placed (a 132 MB system font
+             * mapping went away). A pick that lies wholly in that part is kept as PROT_NONE for good, so
+             * the kernel stops offering the space, and it does not count as a try. Before, eight 1 MB
+             * picks could not fill it, the ninth was accepted, and a read into it was redirected to a
+             * pool alias that does not exist there ([store-noalias], UNHANDLED). Bounded by the size of
+             * that part. MADEIRA_POOL_HOLE_PLUG=0: as before. */
+            static int plug = -1;
+            static unsigned long plugged, plug_n;
+            uint64_t rxb = (uint64_t)(uintptr_t)ios_jit_rx_base_global, pa = (uint64_t)(uintptr_t)ret;
+
+            if (plug < 0) { const char *pe = getenv( "MADEIRA_POOL_HOLE_PLUG" ); plug = !(pe && pe[0] == '0'); }
+            if (plug && rxb && pa >= rxb && ios_jit_hole_end > ios_jit_hole_off &&
+                pa - rxb >= ios_jit_hole_off && pa - rxb + size <= ios_jit_hole_end &&
+                plugged + size <= ios_jit_hole_end - ios_jit_hole_off)
+            {
+                mprotect( ret, size, PROT_NONE );
+                plugged += size;
+                if (plug_n++ < 8 || !(plug_n % 64))
+                    dprintf( 2, "[jit-clobber] madeira-doge: %p+0x%lx is in the split pool's gap, kept as PROT_NONE"
+                                " (%lu MB of the gap plugged so far); picking again\n",
+                             ret, (unsigned long)size, plugged >> 20 );
+                continue;
+            }
+        }
         if (nheld == 8)
         {
             dprintf( 2, "[jit-clobber] EXHAUSTED 8 retries — ACCEPTING a pool-overlapping"
