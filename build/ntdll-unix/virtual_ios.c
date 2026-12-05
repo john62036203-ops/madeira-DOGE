@@ -24895,6 +24895,80 @@ static void ios_fft_arena_patch( char *base, const IMAGE_NT_HEADERS *nt, const I
              exe, (unsigned long long)(arena >> 20), (unsigned long)(a - 2 - (uintptr_t)base) );
 }
 
+/* madeira-doge: MADEIRA_DUMP_REFS = "rva[,rva...]" (hex, at most 4), with MADEIRA_DUMP_MODULE:
+ * lists every direct call or jump (e8/e9 rel32) in the image's executable sections that
+ * targets one of those addresses, as "[rva-ref] target 0x.. <- 0x..", and dumps the code
+ * around each one as "[rva-dump]" lines (0x180 before, 0x80 after; 48 hits per target).
+ * For finding who calls a function when only a few pages of the image have been dumped
+ * (God of War, 2026-12-05: which functions call luaD_call and luaD_pcall). */
+static void ios_dump_refs_nocopy( void *base, size_t image_size, const char *mn )
+{
+    const char *p = getenv( "MADEIRA_DUMP_REFS" );
+    const unsigned char *img = base;
+    unsigned long target[4], hits[4] = { 0, 0, 0, 0 };
+    unsigned int nt = 0, lfanew, nsec, optsz, s;
+
+    if (!p || !*p || image_size < 0x400) return;
+    while (*p && nt < 4)
+    {
+        char *e;
+        unsigned long v = strtoul( p, &e, 16 );
+        if (e == p) break;
+        target[nt++] = v;
+        p = e;
+        while (*p == ',' || *p == ' ') p++;
+    }
+    if (!nt) return;
+    memcpy( &lfanew, img + 0x3c, 4 );
+    if (lfanew > image_size - 0x200 || memcmp( img + lfanew, "PE\0\0", 4 )) return;
+    nsec = img[lfanew + 6] | (img[lfanew + 7] << 8);
+    optsz = img[lfanew + 20] | (img[lfanew + 21] << 8);
+    for (s = 0; s < nsec && s < 64; s++)
+    {
+        const unsigned char *sh = img + lfanew + 24 + optsz + s * 40;
+        unsigned int vsize, va, rawsz, chr;
+        unsigned long i, end;
+        if ((size_t)(sh - img) + 40 > image_size) break;
+        memcpy( &vsize, sh + 8, 4 );
+        memcpy( &va, sh + 12, 4 );
+        memcpy( &rawsz, sh + 16, 4 );
+        memcpy( &chr, sh + 36, 4 );
+        if (!(chr & 0x20000000)) continue;   /* IMAGE_SCN_MEM_EXECUTE */
+        end = va + (vsize && vsize < rawsz ? vsize : rawsz);
+        if (end > image_size) end = image_size;
+        if (end < 5 || va >= end) continue;
+        for (i = va; i + 5 <= end; i++)
+        {
+            int rel;
+            unsigned long dst;
+            unsigned int t;
+            if (img[i] != 0xe8 && img[i] != 0xe9) continue;
+            memcpy( &rel, img + i + 1, 4 );
+            dst = i + 5 + (long)rel;
+            for (t = 0; t < nt; t++)
+            {
+                unsigned long from, to, k, j;
+                if (dst != target[t] || hits[t]++ >= 48) continue;
+                dprintf( 2, "[rva-ref] %s target 0x%lx <- 0x%lx (%s)\n", mn, target[t], i,
+                         img[i] == 0xe8 ? "call" : "jmp" );
+                from = i > va + 0x180 ? i - 0x180 : va;
+                to = i + 0x80 < end ? i + 0x80 : end;
+                dprintf( 2, "[rva-dump] %s base=%p rva=0x%lx len=0x%lx (ref)\n", mn, base, from, to - from );
+                for (k = from; k < to; k += 32)
+                {
+                    char line[128];
+                    int o = 0;
+                    for (j = k; j < to && j < k + 32; j++)
+                        o += snprintf( line + o, sizeof(line) - o, "%02x", img[j] );
+                    dprintf( 2, "[rva-dump] +%lx %s\n", k, line );
+                }
+            }
+        }
+    }
+    for (s = 0; s < nt; s++)
+        dprintf( 2, "[rva-ref] %s target 0x%lx: %lu direct call/jmp site(s)\n", mn, target[s], hits[s] );
+}
+
 /* madeira-doge: MADEIRA_DUMP_MODULE + MADEIRA_DUMP_RVA for an image that runs without a
  * pool copy (the pool path above never sees it). Same "[rva-dump]" lines. */
 static void ios_dump_rva_nocopy( void *base, size_t image_size, const UNICODE_STRING *nt_name )
@@ -24904,7 +24978,9 @@ static void ios_dump_rva_nocopy( void *base, size_t image_size, const UNICODE_ST
     const char *mn;
     int n = 0;
 
-    if (!want || !*want || !p || !*p) return;
+    if (!want || !*want) return;
+    if (!p) p = "";
+    if (!*p && !getenv( "MADEIRA_DUMP_REFS" )) return;
     mn = ios_pe_module_name( base, image_size );
     if (!mn || strcasecmp( mn, want ))
     {
@@ -24941,6 +25017,7 @@ static void ios_dump_rva_nocopy( void *base, size_t image_size, const UNICODE_ST
         }
         while (*p == ',' || *p == ' ') p++;
     }
+    ios_dump_refs_nocopy( base, image_size, mn );
 }
 
 /* madeira-doge: MADEIRA_PATCH_RVA for a pure x64 image that runs from its loaded image
