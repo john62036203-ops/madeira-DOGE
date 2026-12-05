@@ -3149,8 +3149,6 @@ struct LibraryDetail: View {
     @State private var leaving = false
     @State private var error: String?
     @State private var copiedLink = false
-    /// madeira-doge: the search field over this page's settings (owner's request, 2026-12-05).
-    @State private var settingSearch = ""
     /// Settings › Sync engine, read when the details open: the fastsync switches
     /// below only apply while it is Fastsync.
     @State private var syncEngine = SyncEngine.current
@@ -3181,9 +3179,9 @@ struct LibraryDetail: View {
     private func bcdPicker(_ title: String, _ key: String, _ choices: [(String, String)]) -> some View {
         let current = bcd.value(key)
         let all = choices + (choices.contains { $0.0 == current } ? [] : [(current, current)])
-        return Picker(selection: Binding(get: { bcd.value(key) }, set: { setBCDKey(key, $0) })) {
+        return Picker(title, selection: Binding(get: { bcd.value(key) }, set: { setBCDKey(key, $0) })) {
             ForEach(Array(all.enumerated()), id: \.offset) { Text($0.element.1).tag($0.element.0) }
-        } label: { settingTitle(title) }
+        }
     }
     private func migrateEntryOptions() {
         let path = entry.windowsPath
@@ -3251,174 +3249,9 @@ struct LibraryDetail: View {
             LibraryArtwork(entry: entry, backdrop: backdrop)
         }
     }
-    // madeira-doge: search over this page's settings (owner's request, 2026-12-05). A row shows while the
-    // search text is in its title, its config keys or its note; the other sections hide while searching.
-    private var settingQuery: String { settingSearch.trimmingCharacters(in: .whitespaces) }
-    private var searching: Bool { !settingQuery.isEmpty }
-    private func settingHit(_ title: String, _ keys: String, _ note: String = "") -> Bool {
-        let q = settingQuery
-        return q.isEmpty || title.localizedCaseInsensitiveContains(q) || keys.localizedCaseInsensitiveContains(q)
-            || note.localizedCaseInsensitiveContains(q)
-    }
-    private func settingSectionShown(_ section: Int) -> Bool {
-        let q = settingQuery
-        return q.isEmpty || Self.settingIndex[section].contains { $0.localizedCaseInsensitiveContains(q) }
-    }
-    /// `s` with every occurrence of the search text in bold orange.
-    private func settingMarked(_ s: String) -> Text {
-        let q = settingQuery
-        var out = Text(verbatim: "")
-        var rest = Substring(s)
-        while !q.isEmpty, let r = rest.range(of: q, options: .caseInsensitive) {
-            out = out + Text(verbatim: String(rest[..<r.lowerBound])) + Text(verbatim: String(rest[r])).bold().foregroundColor(.orange)
-            rest = rest[r.upperBound...]
-        }
-        return out + Text(verbatim: String(rest))
-    }
-    private func settingTitle(_ s: String) -> Text { searching ? settingMarked(s) : Text(LocalizedStringKey(s)) }
-    /// One setting: its control, and under it the note (while `on`, as before; while searching also when only
-    /// the note matched) and, while searching, its config keys.
-    @ViewBuilder private func settingRow<Control: View>(_ title: String, _ keys: String, note: String = "", on: Bool = false,
-                                                        @ViewBuilder control: () -> Control) -> some View {
-        if settingHit(title, keys, note) {
-            control()
-            if searching {
-                if !keys.isEmpty { settingMarked(keys).font(.caption2.monospaced()).foregroundStyle(.secondary) }
-                if !note.isEmpty && (on || !settingHit(title, keys)) {
-                    settingMarked(note).font(.caption).foregroundStyle(.secondary)
-                }
-            } else if on && !note.isEmpty {
-                Text(LocalizedStringKey(note)).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-    static func presenceLabel(_ value: String) -> String {
-        switch value {
-        case "3": return "Away"
-        case "7": return "Invisible"
-        case "0": return "Offline"
-        default: return "Online"
-        }
-    }
-    /// What each searchable section holds (title, keys, note), for its header and the "no match" row.
-    private static let settingIndex: [[String]] = [
-        [
-            "Frame generation (experimental) env.MADEIRA_FRAMEGEN Shows a MetalFX-generated frame between every two rendered frames: twice the frames on screen, at the cost of GPU time, some latency and artifacts at edges and on the HUD. FPS limits do not apply while it is on.",
-            "Keep the FPS limit with frame generation (experimental) env.MADEIRA_FRAMEGEN_CAP The game is held to the FPS limit chosen above and the screen shows twice that, evenly spaced (20 becomes 40). Steadier than doubling a rate that moves around, when the game can hold the limit.",
-            "Generate frames down to (experimental) env.MADEIRA_FRAMEGEN_MIN_FPS By default no frame is generated while the game itself runs under 15 FPS, because frames that far apart interpolate badly. A lower line keeps generating in slow scenes, with more smearing.",
-            "Render only the drawn area (experimental) pass-area Each render pass loads and stores only the part of its target the game draws into, instead of the whole target. Saves GPU memory bandwidth in games with oversized targets (Ninja's Dawn). Turn it off if parts of the picture go missing.",
-            "Skip reloading depth the game overwrites (experimental) depth-overwrite-skip A render pass whose first draw rewrites the whole depth buffer does not read the old one back first. Saves GPU memory bandwidth (Ninja's Dawn). Turn it off if shadows, outlines or parts of the picture flicker or break.",
-            "Keep Unreal Engine worker threads off the performance cores (experimental) env.MADEIRA_THREAD_QOS Unreal Engine's worker pools (Background/Foreground Worker, IoDispatcher, AsyncLoading, AudioMixer) run at a lower iOS priority, so the game thread, render thread and RHI thread keep the two performance cores (Dark Souls III's main thread spent 19 % of its time on the efficiency cores before). Turn it off if loading gets slower or the sound crackles.",
-            "Faster calls between game code and Windows code (FEX, experimental) env.MADEIRA_FEX_EC_FAST Shorter FEX code paths each time the x86-64 game calls into or returns from the ARM64 Windows libraries (from BCD; Playport measured a few percent more fps with a similar change). Turn it off if the game crashes or behaves differently.",
-            "Catch code the game rewrites on whole 16 KB pages (FEX, experimental) env.MADEIRA_FEX_SMC_16K FEX watches for game code that rewrites itself on the iPhone's 16 KB memory pages instead of 4 KB pieces, so a rewrite next to other code is no longer missed (from upstream Madeira; JIT and anti-cheat code such as Age of Empires IV's or an emulator inside Madeira). May let \"Check every instruction\" style settings (FEX_SMCCHECKS = full) be removed. Turn it off if the game gets slower or crashes.",
-            "Do misaligned atomic operations inline (FEX, experimental) env.MADEIRA_FEX_SPLIT_LOCK An x86 atomic operation that straddles a 16-byte boundary faults on Apple's processors and was redone by Madeira's exception handler, 25-30 microseconds each ([mach_exc] UNALIGNED-LSE in the log). FEX now checks first and does it inline under a lock, with the same result (from BCD; Far Cry 4 started much faster). Only helps games whose log shows many UNALIGNED-LSE lines. Turn it off if the game hangs or crashes.",
-            "Skip code invalidation when data file views are unmapped (FEX, experimental) env.MADEIRA_FEX_SECTION_SKIP Each time a game unmaps a file view, the 64-bit emulator takes its code-invalidation lock and walks every thread's code cache, even when that memory never held code. Games that stream assets through file views do this dozens of times a second. With this on, a view that never was executable is skipped (from BCD 0.1.721; RDR2, GTA V, Fallout 4 logs). May help stutter or hangs behind [fexlock] STUCK lines in 64-bit games; the log shows [iOS-xrem] via=section-data lines when it steps in. Turn it off if the game crashes or shows broken code behaviour.",
-            "Recheck executable mapped memory before failing (FEX, experimental) env.MADEIRA_FEX_EXEC_RECHECK When the 64-bit emulator is about to refuse code at an address it has no record of, it first asks Windows about that memory; if it is a committed, executable mapped view (not a guard page, not ordinary data), just that 4 KB page is accepted and the game goes on instead of crashing (from BCD; Turing Complete started with it). Only helps a game that crashes at launch or when code is generated at run time. The log shows [tc-exec-recheck] restored ... lines when it steps in. Turn it off if the game crashes or hangs.",
-            "Keep 64-bit games from turning off DEP (JIT pool, experimental) env.MADEIRA_DEP_CALLER Only a 32-bit program may change its DEP setting, as on Windows. Before, a 64-bit game that loaded a DLL without DEP support while any 32-bit program (a launcher or helper) was running turned DEP off for the whole session, and every 32-bit program's DLLs were then copied into the JIT pool, taking room the game's own code needs (from upstream Madeira: about 50 MB with Ubisoft Connect, and a lower frame rate). A [dep-caller] line in the log shows it stepped in. Turn it off if a game fails to start.",
-            "Reuse slots of child programs that have ended (experimental) env.MADEIRA_PROC_SLOT_REUSE Madeira had room for 64 child programs per session in total, even after earlier ones ended, so a launcher that starts a helper now and then could no longer start the game or a crash handler after a while ([Wine child] proc-socket table FULL in the log). With this on, a slot is reused once its program has ended (from upstream Madeira). Turn it off if programs fail to start or the session freezes.",
-            "Test memory that does not count toward the limit (diagnostic) env.MADEIRA_NOFOOTPRINT_PROBE At game start, while the debugger is attached, Madeira briefly takes 256 MB four different ways, writes to it and frees it, and logs ([nofp-probe]) whether iOS counted it toward the app's memory limit. Nothing else changes; start takes about a second longer. Send the log, then turn it off.",
-            "Emulator crash fixes from BCD 0.1.653 (FEX, experimental) env.MADEIRA_FEX_BCD_FIXES Three fixes from BCD for 64-bit games: helper programs a game starts (services.exe, cmd.exe and the like) no longer crash at once in the emulator; quitting a game no longer crashes in the emulator now and then (about 3 in 100 exits in BCD's logs); a thread that ends no longer leaves a stale pointer behind that a later error could crash on. A [fex-bcd-fixes] line in the log says it is on. Turn it off if the game hangs at start or on exit.",
-            "Keep one core busy so iOS raises the CPU speed (experimental) env.MADEIRA_CPU_SPIN One extra thread does nothing but spin while the game shows frames. The cores of a group share one speed, so a thread that is always busy may make iOS run the game's threads next to it faster. It burns a core's worth of battery and heat, and may do nothing or make the game slower; turn it off then. Read when the game starts ([cpu-spin] in the log).",
-            "Run God of War's worker and render threads as real-time (experimental) env.MADEIRA_THREAD_RT Gives the named threads the real-time scheduling audio threads get, ahead of everything else, to see whether iOS then runs them on the performance cores at full speed. Can stutter, break the sound or do nothing; turn it off if the game gets worse. Read when the game starts ([thread-qos] in the log).",
-            "Tell iOS each frame's deadline (experimental) env.MADEIRA_FRAME_WG iOS picks which cores a thread gets and how fast they run from how busy the thread looks, and a game here looks idle to it: God of War ran its fights on the efficiency cores with the performance cores at their lowest speed. This puts the game's threads in one work group and marks every frame as work due in 1/fps, so iOS is told when frames come late. Whether iOS answers with faster cores is not known yet; it can also cost battery and heat. Read when the game starts ([frame-wg] in the log).",
-            "Spin-wait loops (x86 PAUSE; FEX, experimental) env.MADEIRA_FEX_PAUSE What x86 PAUSE, which game threads run while they wait for each other, becomes. Rest the core: ARM's WFE, the core waits for an event instead of spinning (from Playport; The Witcher 3 went from 22.4 to 24.4 fps). Give the core away: every 128th PAUSE of a thread hands its core to a waiting thread, if there is one, and the thread waits at the lowest priority until it runs again. Let a waiting thread in: the same without lowering the priority. Sleep briefly: every 128th PAUSE takes the thread off its core for a moment, which leaves the most power and heat budget to the threads doing work. The \"sooner\" choices do it at every 16th. 64-bit games; read when the game starts ([fex-pause] in the log says which is on). Go back to the default if the game stutters or gets slower.",
-            "Critical sections without leaving the emulator (64-bit, experimental) env.MADEIRA_X64_CS_FASTPATH A free lock the game takes or releases through EnterCriticalSection / LeaveCriticalSection is handled inside the emulator instead of a round trip into ARM64 Windows code; a busy lock still goes to Windows as before (from Playport; Red Dead Redemption 2 gained 2-6% fps and used 5-11% less CPU power together with other changes). Uses ntdll-x64fast.dll (not together with env.MADEIRA_NTDLL_PROTON = 1). Turn it off if the game freezes or crashes.",
-            "Timer reads without leaving the emulator (64-bit, experimental) env.MADEIRA_X64_QPC_FASTPATH QueryPerformanceCounter, which game engines call thousands of times a second, is answered inside the emulator from the CPU timer with the same value Windows code would give (from Playport). Uses ntdll-x64fast.dll (not together with env.MADEIRA_NTDLL_PROTON = 1). Turn it off if the game runs too fast or too slow, its timing jitters, or it freezes.",
-            "Fix misaligned typed buffers with aligned copies (Direct3D 12, experimental) typed-view-shadow Small data arrays the game writes every frame and the GPU reads as typed buffers are copied to a 16-byte-aligned place first, because the GPU would otherwise read them a few bytes early (from BCD; with the next switch it fixed DRAGON BALL: Sparking! ZERO's green-washed menus, black floors and block noise in cutscenes). The first start after turning it on may look washed out while shaders are rebuilt; start the game again. Costs a little CPU. Turn it off if the game gets slower or new glitches appear.",
-            "Start typed buffers at their first element (Direct3D 12, experimental) typed-view-align A typed buffer view's texture starts exactly at its first element instead of 64 bytes before it, where a quick GPU test at the first view shows this device reads such textures right (typed-view-align = 4, from BCD; recommended there for DRAGON BALL: Sparking! ZERO together with the switch above). Turn it off if textures or lighting flicker or turn black.",
-            "Cap anisotropic filtering at 4x (Direct3D 12, experimental) sampler-max-aniso Texture samplers that ask for 8x or 16x anisotropic filtering get 4x instead, which saves GPU time on every textured pixel (from Madeira PR #632: Path of Exile 2 was GPU-bound on it). Textures seen at a steep angle, like floors in the distance, can look a little blurrier. No shader is converted again. Turn it off if textures look worse than the fps gained.",
-            "Command-list reset sleeps instead of spinning (Direct3D 12, experimental) reset-wait-event When the game resets a command list the GPU worker is still using, the thread sleeps until it is woken instead of spinning, which spends less CPU (less heat) during pipeline-compile stalls (from Madeira PR #632). Turn it off if the game freezes or stutters more.",
-            "Faster root descriptor lookup (Direct3D 12, experimental) root-cbv-fast A root constant buffer inside the same buffer as the previous one reuses that lookup instead of searching all resources again, which takes CPU work off the game's render threads (from Madeira PR #632; the log shows [perf] root-cbv-fast hit rates). Turn it off if anything draws wrongly.",
-            "Faster index/vertex buffer lookup (Direct3D 12, experimental) buf-bind-fast Each command list remembers the last eight buffers its index and vertex buffers were found in, so a new one inside them skips the search over all resources, which takes CPU work off the game's render threads (from Madeira PR #632; Path of Exile 2 spent 3-4% of each render thread on this search). The log shows [perf] buf-bind-fast hit rates. Turn it off if anything draws wrongly.",
-            "Prefetch recorded commands during replay (Direct3D 12, experimental) replay-prefetch The thread that replays the game's command lists asks the CPU to load the command 12 steps ahead while it works on the current one, so less time is spent waiting on memory (from Madeira PR #632, the value it recommends for Path of Exile 2). Changes nothing the GPU sees.",
-            "More background pipeline builders (Direct3D 12, experimental) pso-async-threads Four threads instead of two build new GPU pipelines in the background, so a burst of new effects (new area, first fight) shows up sooner with fewer hitches (from Madeira PR #632). Uses more CPU while compiling, so the phone can get warmer. Has an effect only when background pipeline building (pso-async) is on.",
-            "Fragment-stage waits with fence chain 3 (Direct3D 12, experimental) fence-chain-frag fence-chain Sets fence-chain = 3 and lets a render pass start its vertex work while the previous pass is still shading pixels, which can raise GPU throughput (from Madeira PR #632). Not covered: a vertex shader that reads what the previous pass drew, which would then flicker or break. Turning it off also turns fence-chain back to the default.",
-            "Move more upload buffers off app memory (Direct3D 12, experimental) upload-swap-min-kb CPU-visible buffers of 1 MB or more (instead of 8 MB) are put on file-backed storage, which iOS does not count against the app's memory limit (from Porthole 1.4.0). Can lower the memory peak that kills games while loading. May cost a little speed. Needs upload-swap, which is on by default.",
-            "Skip empty pages of DLL copies in the JIT pool (experimental) env.MADEIRA_POOL_TRIM DLLs copied into the JIT pool leave their all-zero gaps between sections untouched, so those pages cost no memory and are not kept warm (from Madeira PR #632: about 120 MB less in a Path of Exile 2 session at its stronger level; this switch uses the safer level 1). The log shows [pool-trim] lines. Turn it off if a game crashes at start.",
-            "Run a big x64 program from its file when the JIT pool is full (experimental) env.MADEIRA_X64_IMAGE_NOCOPY_FIT An x64-only EXE or DLL whose JIT pool copy cannot fit right now (the pool is too full, or the file is bigger than the whole pool) runs from its loaded file instead of failing to load with [jit-pool] EXHAUSTED (from BCD 0.1.712). Files that fit keep their copy, so nothing changes for a game that starts today. The log shows [x64-image] ... MADEIRA_X64_IMAGE_NOCOPY_FIT lines.",
-            "Release textures after the GPU lets go (Direct3D 12, experimental) tex-defer A texture the game releases is kept until two more GPU command buffers have finished instead of being freed at once, because Metal still touches it for a moment after the game's fence says the GPU is done (from BCD 0.1.682: fixed skate. crashing in about 2 of 10 launches while loading). Can stop rare crashes during loading screens. Uses a little more memory for a frame or two. Turn it off if memory climbs or the game behaves worse.",
-            "Leaner render pass setup (Direct3D 11 and 12, experimental) rp-lean Every render pass set up all eight colour outputs in Metal (about 240 calls and eight allocations) though a pass uses one to five. With this on only the outputs in use are set up; Metal gets the same pass (BCD's default). Saves CPU time in games with hundreds of passes a frame. Turn it off if the picture changes.",
-            "Untracked texture heaps (Direct3D 12, experimental) heap-untracked Metal tracked each Direct3D 12 heap as a whole: a write to one texture made work on every other texture of that heap wait. With this on the heaps are untracked and the Direct3D 12 layer's own ordering (fence-chain = 1, the default) is relied on (from BCD, recommended there for Red Dead Redemption 2). Turn it off if textures flicker or show garbage.",
-            "Neutralise second-output blends Metal would crash on (Direct3D 12, experimental) src1-neutralise Metal ends the game (a validation assertion) when a blend reads the pixel shader's second output on any render target but the first, or beside a second target; Direct3D 12 games can leave such blend settings on targets that never use them. With this on, those blend factors are removed before the pipeline is built, so the game keeps running (from BCD 0.1.721: Cyberpunk 2077). Only helps a Direct3D 12 game that closes with no error at a certain scene; the log shows [madeira-d3d12] src1-neutralise when it steps in. Turn it off if blending looks wrong.",
-            "Draw blends that need a missing second shader output (Direct3D 12, experimental) dual-source-drop A pipeline whose blending reads a second pixel-shader output that the converted shader does not write is refused by Metal, and everything drawn with it was left out. With this on, such a pipeline is built again without that part of the blend, so the object is drawn (from BCD 0.1.665: Freddy's House, Poppy Playtime, ReSkate). Can bring back missing effects or objects; their blending may be slightly off. Turn it off if something looks worse.",
-            "Make typed buffer views outside the view lock (Direct3D 12, experimental) typed-view-unlocked Game threads that create many typed buffer views at once no longer wait for each other while each view's GPU texture is made; a view two threads make at the same time is kept once (from BCD; The Last of Us Part I waited about 1 second per second on this lock). Not used for views made with the typed-buffer alignment or copy switches above. Turn it off if the game crashes or textures go wrong.",
-            "Clear typed buffers per element (Direct3D 12, experimental) uav-typed-buf-clear A clear of a typed buffer writes the game's four values into each element in the buffer's format, as Direct3D 12 does, instead of the first value everywhere (from BCD; fixed The Last of Us Part I's missing lighting and trails). Turn it off if lighting or effects look wrong.",
-            "Read time without the slow shared-page trap (Direct3D 12, experimental) tick-ms The Direct3D 12 layer times its own work (each new shader pipeline, the pipeline archive, frame pacing) from the CPU's timer instead of GetTickCount, which on iOS costs an exception each call (from BCD). Can shorten shader-compile stutters a little. Turn it off if frame pacing or the pipeline archive behaves differently.",
-            "Leaner returns from game function calls (FEX, experimental) env.MADEIRA_FEX_CALLRET_LEAN The emulator leaves out a redundant thread-suspend check at the point every x86 function call returns to: two instructions fewer per call, slightly less JIT code (from BCD and Porthole, an A/B experiment there). 64-bit games. Turn it off if the game hangs, freezes when pausing or quitting, or crashes.",
-            "Faster calls from the game into system DLLs (FEX, experimental) env.MADEIRA_FEX_ALIAS_GRANULES Every call from the game's x86 code into an ARM64EC DLL (Direct3D 11, DXGI, XAudio2, kernel32) has to find the DLL's runnable copy; the emulator searched a list of a few hundred images for it, and searched all of it for nothing when the address was already the copy. With this on it is one table lookup (from Playport; BCD measured the search at 42-52 % of Direct3D 11 render threads' CPU). 64-bit games. Turn it off if the game crashes or hangs while starting or loading.",
-            "No call-return bookkeeping in translated code (FEX, experimental) env.MADEIRA_FEX_CALLRET_ELIDE The emulator keeps a shadow stack of return addresses that nothing reads on iOS: about nine instructions at every x86 call and nine more at every return. With this on it is not kept (BCD's default). 64-bit games. It replaces Trust the call-return prediction (env.MADEIRA_CALLRET_TRUST) and Pop call-return entries, which then do nothing. Turn it off if the game crashes.",
-            "Pop call-return entries when a system DLL returns (FEX, experimental) env.MADEIRA_FEX_EC_CALLRET_POP An indirect call from the game into an ARM64EC DLL left its entry on the emulator's return-address stack, so the returns above it were predicted wrong until the stack was reset. With this on the entry is popped when the DLL returns, as upstream FEX does (from Playport). Only matters together with Trust the call-return prediction (env.MADEIRA_CALLRET_TRUST = 1); does nothing with No call-return bookkeeping. 64-bit games. Turn it off if the game crashes while starting.",
-            "Direct3D 11 crash fixes from BCD 0.1.653 (experimental) env.MADEIRA_DXMT_BCD_FIXES env.MADEIRA_D3D11_SRC A texture larger than Direct3D 11 allows is refused the way Windows refuses it instead of crashing the game (The Witness, Tomb Raider), an update of a CPU-only buffer is skipped instead of crashing (FIFA 23), and a swap chain rotation request is answered instead of ending the game (SDL2 games). From BCD. These live in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if the game behaves differently.",
-            "Keep more recycled constant buffers (Direct3D 11, experimental) env.DXMT_DYN_KEEP env.MADEIRA_D3D11_SRC A small buffer the game refills on every draw keeps up to 1024 used copies for reuse instead of 64, so the game stops making and freeing thousands of GPU buffers a second (from BCD and upstream DXMT; Dark Souls III made 15-30 thousand a second, FromSoftware games such as Sekiro work the same way). Uses up to 4 MB more memory per such buffer. Lives in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if memory runs out or the game behaves differently.",
-            "Direct3D 11 sampler and compute fixes from upstream DXMT (experimental) env.MADEIRA_DXMT_UPSTREAM_FIXES env.MADEIRA_D3D11_SRC A texture sampler asking for more than 16x anisotropic filtering gets 16x instead of an out-of-range value, and after a deferred context or context-state switch the compute shaders get their own UAVs back instead of the pixel stage's (two fixes from DXMT's author, taken by BCD 0.1.665). Lives in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if the game looks or behaves differently.",
-            "Copy and clear memory natively in Direct3D 11 (experimental) env.MADEIRA_D3D11_NATIVE_MEM env.MADEIRA_D3D11_SRC The Direct3D 11 layer copies and clears memory with its own ARM64 code instead of the Windows C library's x86-64 routines, which run through the emulator (God of War: about 13 to 17 fps in its heaviest scenes). Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if the game crashes or the picture breaks.",
-            "Tolerant depth-equal test (Direct3D 11, experimental) env.MADEIRA_DEPTH_EQUAL_FUNC env.MADEIRA_DEPTH_EQUAL_BIAS env.MADEIRA_D3D11_SRC A game that draws depth first and then colours only the pixels whose depth is exactly equal can lose scattered pixels here, because the two passes differ in the last bits (God of War: white and blue dots on characters). Such draws pass when the depth is equal or nearer and get a small depth bias. Assumes reversed depth, as God of War uses. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if surfaces show through each other.",
-            "Tolerant depth-equal test on skinned models only (Direct3D 11, experimental) env.MADEIRA_DEPTH_EQUAL_SKINNED The tolerant test above is used only for models that are animated with bones (characters); everything else gets the game's exact test back. For God of War, where the tolerant test puts blocks of wrong colour around trees against the sky. Untested: if the dots on characters come back, the game does not draw its characters that way and this should be turned off.",
-            "Keep the exact depth test for models with (experimental) env.MADEIRA_DEPTH_EQUAL_STRICT The other way round: every model gets the tolerant test except those whose vertex data has the chosen element, which keep the game's exact test (wins over the skinned-only switch). For finding the element God of War's foliage uses, so that trees have no blocks and cloth has no dots; the [deq] lines in the log list the vertex formats the game draws with.",
-            "Frames queued ahead of the screen (Direct3D 11, experimental) env.MADEIRA_D3D11_MAX_LATENCY The game may run up to three frames ahead of the GPU; when the GPU is the limit, the picture is then that many frames behind the game and its sound (about 0.15 s at 18 fps). With 1 or 2 the game waits sooner, so the picture follows the sound and the controls more closely. A GPU-limited game keeps its frame rate; a CPU-limited one may lose some. Needs the d3d11.dll built from DXMT's source (env.MADEIRA_D3D11_SRC = 1); [max-latency] in the log says it is on. Go back to Default if the frame rate drops.",
-            "God of War: keep running after a script memory error (experimental) env.MADEIRA_PATCH_RVA The game sometimes freezes for good in a fight: an enemy's script runs out of its small memory area, the game reports it and then stops itself on purpose (log: Lua out of memory for WAD ...). The game switches the script engine's own memory clean-up off and cleans up by hand each frame; when that falls behind, the area fills. With this on the clean-up stays on (so a full area is cleaned and the request retried) and the two stops are removed. Untested: that enemy may behave oddly, or the game may crash there instead of freezing. Only this version of GoW.exe is changed.",
-            "God of War: ignore bad exposure readings (experimental) env.MADEIRA_GOW_EXPOSURE_FILTER env.MADEIRA_D3D11_SRC God of War (2018) measures the picture's brightness on the GPU and reads the result back; here some readings come back wrong and the picture goes dark, then bright. A wrong reading is replaced by the last good one. A workaround: the cause of the wrong readings is not known. For this game only. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC.",
-            "COM fix for Unreal Engine 5 loading threads (experimental) env.MADEIRA_COMBASE_MTA A game thread that never set up COM can still create COM objects, as on Windows, instead of getting an error. Unreal Engine 5 games create their audio device on such a loading thread and crashed on the error (from BCD: Meccha Chameleon, Hubert). Uses combase-optin.dll for this game only. Turn it off if the game hangs or loses sound.",
-            "Build new shaders in the background (Direct3D 12, experimental) pso-async A shader the game uses for the first time is compiled on two background threads instead of holding up the frame, so entering a new area or a cutscene stutters less (from BCD). Until it is ready, that object or effect is left out for a few frames. Turn it off if things pop in or flicker.",
-            "Run compute work side by side (Direct3D 12, experimental) cs-concurrent The GPU may overlap the game's compute passes between two sync points instead of running them one after another, which cut GPU time per frame by 15-27% in upstream Madeira's tests (Path of Exile 2). Not used with fence-chain 6-9. Turn it off if shadows, lighting or effects flicker or look wrong.",
-            "Report compressed texture sizes in whole blocks (Direct3D 12, experimental) bc-footprint-align The smallest mip levels of block-compressed textures are reported as 4x4 like real Direct3D 12, which Unreal Engine games check when they upload textures (from upstream Madeira's test build; fixed Satisfactory). Turn it off if textures look wrong.",
-            "Bigger JIT memory after the game runs out (experimental) env.MADEIRA_JIT_POOL_AUTO When a session runs out of JIT memory ([jit-pool] EXHAUSTED in the log), Madeira adds pool-split = 1 and env.MADEIRA_X64_IMAGE_NOCOPY = 1 to this game's settings and asks you to reopen Madeira (from upstream Madeira's test build). Settings the game already has are left alone.",
-            "Skip drawing with shaders that failed to build (experimental) env.MADEIRA_NULL_PSO_SKIP When Metal cannot build one of the game's shaders, the draws that needed it are left out instead of crashing the game or drawing with the wrong shader (from steamac). The D3D11 half needs \"env.MADEIRA_D3D11_SRC = 1\". Turn it off if parts of the picture go missing.",
-            "Read DLL names without crashing (experimental) env.MADEIRA_SAFE_MODULE_NAME When Madeira looks up the name of a loaded DLL (for its JIT pool copies and log lines), it reads it in a way that cannot fault, so a DLL that the game has just unloaded or is changing the protection of no longer crashes the game (from BCD; fixed a crash in Tomb Raider). Slightly slower DLL loading. Turn it off if anything changes for the worse.",
-            "Faster return into translated code after exceptions (experimental) env.MADEIRA_EMU_BOUNCE_FASTPATH When the game resumes x86 code after an exception handler or a changed thread context, Madeira returns straight to it instead of sending itself a signal first (from upstream Madeira PR #658, not merged there yet). Can lower CPU load in games that do this many times a second; no effect on others. Untested on this phone: turn it off if the game crashes or hangs.",
-            "Claim DirectX 12 feature level 12_2 (Direct3D 12, experimental) d3d12-fl-12-2 Tells the game this device has DirectX 12 feature level 12_2 (DirectX 12 Ultimate), so a game that refuses to start without it (FINAL FANTASY VII REBIRTH: \"DX12 is not supported on your system\") gets further. Nothing that level requires is added: mesh shaders, ray tracing, variable-rate shading and sampler feedback are not implemented, so the game may stop or draw wrongly later. A test to see how far it gets.",
-            "Claim DirectX 12 Ultimate features (Direct3D 12, experimental) d3d12-ultimate-caps Also answers the game's questions about variable-rate shading, mesh shaders and sampler feedback with yes, although none of them is implemented. Only for a game that still refuses to start with the 12_2 switch above; expect it to stop or draw wrongly once it uses one of them.",
-            "Keep the app's own process name (experimental) env.MADEIRA_KEEP_PROGNAME Windows programs no longer rename the iOS process after themselves when they start (from BCD 0.1.1000). iOS keeps only a pointer to that name, and it can be left pointing at freed memory once a launcher or helper program has gone, which system code may then read. Might prevent rare crashes in games that start through a launcher or run helper programs; no effect on speed. Untested on this phone.",
-            "Cheaper thread wake-ups in the Wine server (experimental) env.MADEIRA_SRV_SIGPORT_CACHE The Wine server keeps the handle it uses to wake each game thread instead of looking it up and dropping it again on every wake-up, which saves two system calls each time (idea from upstream Madeira PR #656, not merged there yet). Can lower CPU load in games with many thread wake-ups. Untested on this phone: turn it off if the game hangs or threads stop responding.",
-            "Threads keep their priority when they yield (NutsEmu, experimental) env.MADEIRA_YIELD_KEEP_PRIO A game thread that yields the CPU (Sleep(0), SwitchToThread) is not pushed to the lowest priority, so a main thread waiting for its workers is not stuck behind every busy thread (NutsEmu measured this on Elden Ring). Turn it off if the game gets slower or hotter.",
-            "Faster file opening and disk queries (NutsEmu, experimental) env.MADEIRA_SRV_REALPATH_CACHE env.MADEIRA_VOL_QUERY_CACHE Caches the real folder path of opened files and the drive answers of disk queries for a few seconds, instead of asking the file system on every open (NutsEmu measured this on games that stream many files). May shorten loading. Turn it off if the game cannot find or save files.",
-            "Smaller executable window: 160 MB (more JIT pool, experimental) exe-window-mb With \"Room for a large game executable\" on (Settings), Madeira keeps 576 MB at 0x140000000 for the game's main executable. A game whose executable is under 160 MB (Sparking Zero: 150 MB) does not need most of it; this gives the rest to the JIT pool before it is placed, so the translated-code cache is larger and has to be rebuilt less often (fewer ~1 s stalls). Do not use it for a game whose main executable is bigger than 160 MB.",
-            "Large memory reservations (experimental) oversize-reserve A game that reserves 64 GB or more of address space at once (Digimon Story Time Stranger asks for 256 GB) gets the reserve with a real 16 GB part at its start, instead of a failure it does not check and crashes on. Turn it off for games that start without it.",
-            "Report a 16 GB page file to this game (experimental) env.MADEIRA_PAGEFILE_MB iOS has no page file, so a game that insists on one sees a commit limit equal to physical memory and may refuse to start (Digimon Story Time Stranger: \"Insufficient memory or disk space\"). This adds 16 GB of page file to what GlobalMemoryStatusEx reports. Only what the game is told changes, not what it can use.",
-            "Move small allocations to disk when memory runs short (experimental) swap-low-room-mb While the game is within 512 MB of its memory limit or right after a sudden jump in its memory use (a loading screen), small allocations are file-backed as well, so a load burst is less likely to get the game closed. Needs Swap set. Loading may be a little slower while it is active.",
-            "Move the emulator's own memory to disk (experimental) env.MADEIRA_SWAP_FEX env.MADEIRA_SWAP_FEX_MIN_KB The x86-64 emulator's working memory (blocks of 1 MB and up, never the translated code) is file-backed too. Needs Swap set. God of War: about 1.5 GB less memory in use, enough to stop it being closed at the limit, but with long pauses while loading unless the next toggle is on as well.",
-            "Keep often-read blocks in memory while there is room (experimental) env.MADEIRA_SWAP_HEAT env.MADEIRA_SWAP_HEAT_FP_MB Block sizes that keep being read back from the swap file stay in memory instead, as long as the game uses less than 5,200 MB; above that everything is file-backed again. Needs Swap set. Fewer pauses for more memory in use (God of War with the toggle above: 34 pauses in 44 minutes instead of 21 in 5, peak 5,650 MB). The 5,200 MB line suits an 8 GB iPhone; env.MADEIRA_SWAP_HEAT_FP_MB in the game's file moves it.",
-            "Use the memory pool when spare memory allows (experimental) pool-spare-guard The swap tier takes RAM-speed memory from the memory pool (Settings, mempool-mb) whenever the phone has spare memory, counting memory iOS can reclaim, instead of only when 1 GB is completely free (as Playport's donor memory does). Needs Swap and Memory pool set. Turn it off if the game or other apps get closed more often.",
-            "Keep the memory pool out of the game's address range (experimental) mempool-no-window The memory pool normally keeps 512 MB windows mapped for every region, in the range where the game's memory goes; a game that reserves several GB at once (God of War) then runs out of addresses and crashes a few seconds in. On: no standing windows. Needs Swap and Memory pool set.",
-            "Show only new frames (FPS = the game's own) present-dup-skip A present that repeats the last frame (no new drawing) is dropped, so the FPS counter shows the frames the game actually rendered. For games whose own presenter repeats frames at every refresh (Ninja's Dawn).",
-            "GPU time per pass in the log (diagnostic) perf-pass-split Every 120th frame runs each render pass on its own, and the log lists the passes that take the most GPU time. That one frame is slower; turn it off for normal play.",
-            "Tessellation detail (D3D12) dxil-tess-max-factor",
-            "D3D12 command encoding async-submit",
-            "GPU sync (D3D12) fence-chain",
-            "Resolution resolution",
-            "Aspect & scaling display",
-            "MetalFX upscaling metalfx-upscale",
-            "FPS limit fps"
-        ],
-        [
-            "Reduced-precision x87",
-            "AVX and AVX2 avx avx2",
-            "Report an NVIDIA GPU nvidia",
-            "Older NVIDIA card (Direct3D 9) nvidia",
-            "Wine's C++ runtime vcrt msvcp",
-            "DLSS on MetalFX (experimental) env.MADEIRA_DLSS",
-            "CPU cores reported cpu",
-            "D3D9 anisotropic filtering anisotropy",
-            "Pause threads fully MADEIRA_REAL_SUSPEND",
-            "Fast synchronization, Fast semaphore waits (experimental) fastsync"
-        ],
-        [
-            "Performance overlay",
-            "Live logs",
-            "Touch controls",
-            "Controller API env.MADEIRA_PAD_MODE",
-            "Controller mode, Controller binds, keyboard and mouse controller",
-            "Control opacity controls",
-            "Control size controls"
-        ],
-        [
-            "Friends see you as, Steam status env.MADEIRA_DOCK_PRESENCE"
-        ]
-    ]
     var body: some View {
         NavigationStack {
             Form {
-                if !searching {
                 Section {
                     HStack(spacing: 20) {
                         artwork(backdrop: false).frame(width: 120, height: 180).clipShape(RoundedRectangle(cornerRadius: 14))
@@ -3505,28 +3338,11 @@ struct LibraryDetail: View {
                     SteamAchievementsSection(appID: appID)
                     SteamEntrySection(entry: $entry) { leaving = true; dismiss() }
                 }
-                }
-                // madeira-doge: this game's own "Friends see you as" (owner's request, 2026-12-05). The line in the
-                // game's file is exported after madeira.cfg's, so the Dock host reads it instead of the Settings choice.
-                if MadeiraDock.enabled && entry.desktop != true && settingSectionShown(3)
-                    && ((entry.steamAppID != nil && !entry.startsSteamGameDirectly) || entry.steamShortcut == true) {
-                    Section {
-                        bcdPicker("Friends see you as", SteamSettingsSection.presenceKey,
-                                  [("", "Same as Settings (\(Self.presenceLabel(SteamSettingsSection.currentPresence())))"),
-                                   ("1", "Online, playing the game"), ("3", "Away"), ("7", "Invisible"), ("0", "Offline")])
-                        if searching { settingMarked(SteamSettingsSection.presenceKey).font(.caption2.monospaced()).foregroundStyle(.secondary) }
-                    } header: { Text("Steam status") } footer: {
-                        if !searching {
-                            Text("How your Steam friends see you while this game runs. \"Same as Settings\" follows Settings › Steam › Friends see you as. Applies from the next start of this game.")
-                        }
-                    }
-                }
                 Section {
                     // The Windows screen the game renders for (and the Desktop's size).
                     // ml1172: this device's choices (ResolutionChoices), grouped.
                     let groups = ResolutionChoices.groups()
                     let metalFX = ResolutionChoices.metalFX(in: groups)
-                    if settingHit("Resolution", "resolution") {
                     Picker("Resolution", selection: $entry.resolution) {
                         ForEach(groups, id: \.title) { group in
                             Section(group.title) {
@@ -3542,11 +3358,8 @@ struct LibraryDetail: View {
                             Text(saved.label).tag(entry.resolution)
                         }
                     }
-                    }
-                    if settingHit("Aspect & scaling", "display") {
                     Picker("Aspect & scaling", selection: Binding(get: { entry.displayMode.rawValue }, set: { entry.display = $0 })) {
                         ForEach(DisplayMode.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
-                    }
                     }
                     // Every setting here is the Desktop's too: its programs present through
                     // the same path, and its launch applies them like a game's
@@ -3554,7 +3367,6 @@ struct LibraryDetail: View {
                     // madeira-bcd: MetalFX upscaling and frame generation are kept in the
                     // game's own file (GameProfiles.swift; bcdKey below), which every launch
                     // of the game exports, Madeira Dock's included.
-                    if settingHit("MetalFX upscaling", "metalfx-upscale") {
                     Picker("MetalFX upscaling", selection: Binding<Double?>(get: { Double(bcd.metalFX) }, set: {
                         setBCDKey("metalfx-upscale", $0.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "")
                     })) {
@@ -3562,323 +3374,473 @@ struct LibraryDetail: View {
                         Text("1.5×").tag(Double?.some(1.5))
                         Text("2×").tag(Double?.some(2))
                     }
-                    }
-                    if settingHit("FPS limit", "fps") { FPSChoice(mode: $entry.fpsMode) }
-                    settingRow("Frame generation (experimental)", "env.MADEIRA_FRAMEGEN", note: "Shows a MetalFX-generated frame between every two rendered frames: twice the frames on screen, at the cost of GPU time, some latency and artifacts at edges and on the HUD. FPS limits do not apply while it is on.", on: bcd.frameGen == "1") {
-                        Toggle(isOn: Binding(get: { bcd.frameGen == "1" }, set: { setBCDKey("env.MADEIRA_FRAMEGEN", $0 ? "1" : "") })) { settingTitle("Frame generation (experimental)") }
+                    FPSChoice(mode: $entry.fpsMode)
+                    Toggle("Frame generation (experimental)", isOn: Binding(get: { bcd.frameGen == "1" }, set: { setBCDKey("env.MADEIRA_FRAMEGEN", $0 ? "1" : "") }))
+                    if bcd.frameGen == "1" {
+                        Text("Shows a MetalFX-generated frame between every two rendered frames: twice the frames on screen, at the cost of GPU time, some latency and artifacts at edges and on the HUD. FPS limits do not apply while it is on.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge 2026-11-22: opt-in (tools/patch-dxmt-framegen-cap.py)
                     if bcd.frameGen == "1" {
-                        settingRow("Keep the FPS limit with frame generation (experimental)", "env.MADEIRA_FRAMEGEN_CAP", note: "The game is held to the FPS limit chosen above and the screen shows twice that, evenly spaced (20 becomes 40). Steadier than doubling a rate that moves around, when the game can hold the limit.", on: bcd.value("env.MADEIRA_FRAMEGEN_CAP") == "1") {
-                            Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FRAMEGEN_CAP") == "1" }, set: { setBCDKey("env.MADEIRA_FRAMEGEN_CAP", $0 ? "1" : "") })) { settingTitle("Keep the FPS limit with frame generation (experimental)") }
+                        Toggle("Keep the FPS limit with frame generation (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FRAMEGEN_CAP") == "1" }, set: { setBCDKey("env.MADEIRA_FRAMEGEN_CAP", $0 ? "1" : "") }))
+                        if bcd.value("env.MADEIRA_FRAMEGEN_CAP") == "1" {
+                            Text("The game is held to the FPS limit chosen above and the screen shows twice that, evenly spaced (20 becomes 40). Steadier than doubling a rate that moves around, when the game can hold the limit.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                        settingRow("Generate frames down to (experimental)", "env.MADEIRA_FRAMEGEN_MIN_FPS", note: "By default no frame is generated while the game itself runs under 15 FPS, because frames that far apart interpolate badly. A lower line keeps generating in slow scenes, with more smearing.", on: !bcd.value("env.MADEIRA_FRAMEGEN_MIN_FPS").isEmpty) {
-                            bcdPicker("Generate frames down to (experimental)", "env.MADEIRA_FRAMEGEN_MIN_FPS", [("", "15 FPS (default)"), ("12", "12 FPS"), ("10", "10 FPS"), ("8", "8 FPS")])
+                        bcdPicker("Generate frames down to (experimental)", "env.MADEIRA_FRAMEGEN_MIN_FPS", [("", "15 FPS (default)"), ("12", "12 FPS"), ("10", "10 FPS"), ("8", "8 FPS")])
+                        if !bcd.value("env.MADEIRA_FRAMEGEN_MIN_FPS").isEmpty {
+                            Text("By default no frame is generated while the game itself runs under 15 FPS, because frames that far apart interpolate badly. A lower line keeps generating in slow scenes, with more smearing.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     // madeira-doge pass-area: per-game, stored in the game's own file
-                    settingRow("Render only the drawn area (experimental)", "pass-area", note: "Each render pass loads and stores only the part of its target the game draws into, instead of the whole target. Saves GPU memory bandwidth in games with oversized targets (Ninja's Dawn). Turn it off if parts of the picture go missing.", on: bcd.value("pass-area") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("pass-area") == "1" }, set: { setBCDKey("pass-area", $0 ? "1" : "") })) { settingTitle("Render only the drawn area (experimental)") }
+                    Toggle("Render only the drawn area (experimental)", isOn: Binding(get: { bcd.value("pass-area") == "1" }, set: { setBCDKey("pass-area", $0 ? "1" : "") }))
+                    if bcd.value("pass-area") == "1" {
+                        Text("Each render pass loads and stores only the part of its target the game draws into, instead of the whole target. Saves GPU memory bandwidth in games with oversized targets (Ninja's Dawn). Turn it off if parts of the picture go missing.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge depth-overwrite-skip: per-game, in the game's own file
-                    settingRow("Skip reloading depth the game overwrites (experimental)", "depth-overwrite-skip", note: "A render pass whose first draw rewrites the whole depth buffer does not read the old one back first. Saves GPU memory bandwidth (Ninja's Dawn). Turn it off if shadows, outlines or parts of the picture flicker or break.", on: bcd.value("depth-overwrite-skip") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("depth-overwrite-skip") == "1" }, set: { setBCDKey("depth-overwrite-skip", $0 ? "1" : "") })) { settingTitle("Skip reloading depth the game overwrites (experimental)") }
+                    Toggle("Skip reloading depth the game overwrites (experimental)", isOn: Binding(get: { bcd.value("depth-overwrite-skip") == "1" }, set: { setBCDKey("depth-overwrite-skip", $0 ? "1" : "") }))
+                    if bcd.value("depth-overwrite-skip") == "1" {
+                        Text("A render pass whose first draw rewrites the whole depth buffer does not read the old one back first. Saves GPU memory bandwidth (Ninja's Dawn). Turn it off if shadows, outlines or parts of the picture flicker or break.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge MADEIRA_THREAD_QOS (upstream 0ebb11c) with an Unreal Engine preset: per-game
-                    settingRow("Keep Unreal Engine worker threads off the performance cores (experimental)", "env.MADEIRA_THREAD_QOS", note: "Unreal Engine's worker pools (Background/Foreground Worker, IoDispatcher, AsyncLoading, AudioMixer) run at a lower iOS priority, so the game thread, render thread and RHI thread keep the two performance cores (Dark Souls III's main thread spent 19 % of its time on the efficiency cores before). Turn it off if loading gets slower or the sound crackles.", on: !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty) {
-                        Toggle(isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_QOS", $0 ? "Background Worker*=utility;IoDispatcher*=utility;Foreground Worker*=user-initiated;AsyncLoading*=user-initiated;AudioMixer*=user-initiated" : "") })) { settingTitle("Keep Unreal Engine worker threads off the performance cores (experimental)") }
+                    Toggle("Keep Unreal Engine worker threads off the performance cores (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_QOS", $0 ? "Background Worker*=utility;IoDispatcher*=utility;Foreground Worker*=user-initiated;AsyncLoading*=user-initiated;AudioMixer*=user-initiated" : "") }))
+                    if !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty {
+                        Text("Unreal Engine's worker pools (Background/Foreground Worker, IoDispatcher, AsyncLoading, AudioMixer) run at a lower iOS priority, so the game thread, render thread and RHI thread keep the two performance cores (Dark Souls III's main thread spent 19 % of its time on the efficiency cores before). Turn it off if loading gets slower or the sound crackles.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD FEX ARM64EC transition overlays (opt-in, tools/patch-fex-ios-ec-*.py)
-                    settingRow("Faster calls between game code and Windows code (FEX, experimental)", "env.MADEIRA_FEX_EC_FAST", note: "Shorter FEX code paths each time the x86-64 game calls into or returns from the ARM64 Windows libraries (from BCD; Playport measured a few percent more fps with a similar change). Turn it off if the game crashes or behaves differently.", on: bcd.value("env.MADEIRA_FEX_EC_FAST") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EC_FAST", $0 ? "1" : "") })) { settingTitle("Faster calls between game code and Windows code (FEX, experimental)") }
+                    Toggle("Faster calls between game code and Windows code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EC_FAST", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" {
+                        Text("Shorter FEX code paths each time the x86-64 game calls into or returns from the ARM64 Windows libraries (from BCD; Playport measured a few percent more fps with a similar change). Turn it off if the game crashes or behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream #518: opt-in (tools/patch-fex-ios-smc-16k.py)
-                    settingRow("Catch code the game rewrites on whole 16 KB pages (FEX, experimental)", "env.MADEIRA_FEX_SMC_16K", note: "FEX watches for game code that rewrites itself on the iPhone's 16 KB memory pages instead of 4 KB pieces, so a rewrite next to other code is no longer missed (from upstream Madeira; JIT and anti-cheat code such as Age of Empires IV's or an emulator inside Madeira). May let \"Check every instruction\" style settings (FEX_SMCCHECKS = full) be removed. Turn it off if the game gets slower or crashes.", on: bcd.value("env.MADEIRA_FEX_SMC_16K") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SMC_16K", $0 ? "1" : "") })) { settingTitle("Catch code the game rewrites on whole 16 KB pages (FEX, experimental)") }
+                    Toggle("Catch code the game rewrites on whole 16 KB pages (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SMC_16K", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" {
+                        Text("FEX watches for game code that rewrites itself on the iPhone's 16 KB memory pages instead of 4 KB pieces, so a rewrite next to other code is no longer missed (from upstream Madeira; JIT and anti-cheat code such as Age of Empires IV's or an emulator inside Madeira). May let \"Check every instruction\" style settings (FEX_SMCCHECKS = full) be removed. Turn it off if the game gets slower or crashes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD PR #46 (76e4fab): opt-in here (tools/patch-fex-ios-split-lock.py)
-                    settingRow("Do misaligned atomic operations inline (FEX, experimental)", "env.MADEIRA_FEX_SPLIT_LOCK", note: "An x86 atomic operation that straddles a 16-byte boundary faults on Apple's processors and was redone by Madeira's exception handler, 25-30 microseconds each ([mach_exc] UNALIGNED-LSE in the log). FEX now checks first and does it inline under a lock, with the same result (from BCD; Far Cry 4 started much faster). Only helps games whose log shows many UNALIGNED-LSE lines. Turn it off if the game hangs or crashes.", on: bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SPLIT_LOCK", $0 ? "1" : "") })) { settingTitle("Do misaligned atomic operations inline (FEX, experimental)") }
+                    Toggle("Do misaligned atomic operations inline (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SPLIT_LOCK", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" {
+                        Text("An x86 atomic operation that straddles a 16-byte boundary faults on Apple's processors and was redone by Madeira's exception handler, 25-30 microseconds each ([mach_exc] UNALIGNED-LSE in the log). FEX now checks first and does it inline under a lock, with the same result (from BCD; Far Cry 4 started much faster). Only helps games whose log shows many UNALIGNED-LSE lines. Turn it off if the game hangs or crashes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.721 (willfaust/FEX PR #40): opt-in (tools/patch-fex-ios-section-skip.py)
-                    settingRow("Skip code invalidation when data file views are unmapped (FEX, experimental)", "env.MADEIRA_FEX_SECTION_SKIP", note: "Each time a game unmaps a file view, the 64-bit emulator takes its code-invalidation lock and walks every thread's code cache, even when that memory never held code. Games that stream assets through file views do this dozens of times a second. With this on, a view that never was executable is skipped (from BCD 0.1.721; RDR2, GTA V, Fallout 4 logs). May help stutter or hangs behind [fexlock] STUCK lines in 64-bit games; the log shows [iOS-xrem] via=section-data lines when it steps in. Turn it off if the game crashes or shows broken code behaviour.", on: bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SECTION_SKIP", $0 ? "1" : "") })) { settingTitle("Skip code invalidation when data file views are unmapped (FEX, experimental)") }
+                    Toggle("Skip code invalidation when data file views are unmapped (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SECTION_SKIP", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" {
+                        Text("Each time a game unmaps a file view, the 64-bit emulator takes its code-invalidation lock and walks every thread's code cache, even when that memory never held code. Games that stream assets through file views do this dozens of times a second. With this on, a view that never was executable is skipped (from BCD 0.1.721; RDR2, GTA V, Fallout 4 logs). May help stutter or hangs behind [fexlock] STUCK lines in 64-bit games; the log shows [iOS-xrem] via=section-data lines when it steps in. Turn it off if the game crashes or shows broken code behaviour.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD PR #73 (ceae1eb): opt-in (tools/patch-fex-ios-exec-recheck.py)
-                    settingRow("Recheck executable mapped memory before failing (FEX, experimental)", "env.MADEIRA_FEX_EXEC_RECHECK", note: "When the 64-bit emulator is about to refuse code at an address it has no record of, it first asks Windows about that memory; if it is a committed, executable mapped view (not a guard page, not ordinary data), just that 4 KB page is accepted and the game goes on instead of crashing (from BCD; Turing Complete started with it). Only helps a game that crashes at launch or when code is generated at run time. The log shows [tc-exec-recheck] restored ... lines when it steps in. Turn it off if the game crashes or hangs.", on: bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EXEC_RECHECK", $0 ? "1" : "") })) { settingTitle("Recheck executable mapped memory before failing (FEX, experimental)") }
+                    Toggle("Recheck executable mapped memory before failing (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EXEC_RECHECK", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" {
+                        Text("When the 64-bit emulator is about to refuse code at an address it has no record of, it first asks Windows about that memory; if it is a committed, executable mapped view (not a guard page, not ordinary data), just that 4 KB page is accepted and the game goes on instead of crashing (from BCD; Turing Complete started with it). Only helps a game that crashes at launch or when code is generated at run time. The log shows [tc-exec-recheck] restored ... lines when it steps in. Turn it off if the game crashes or hangs.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream Madeira PR #615 (6cfcc82): opt-in (build/ntdll-unix/process_ios.c)
-                    settingRow("Keep 64-bit games from turning off DEP (JIT pool, experimental)", "env.MADEIRA_DEP_CALLER", note: "Only a 32-bit program may change its DEP setting, as on Windows. Before, a 64-bit game that loaded a DLL without DEP support while any 32-bit program (a launcher or helper) was running turned DEP off for the whole session, and every 32-bit program's DLLs were then copied into the JIT pool, taking room the game's own code needs (from upstream Madeira: about 50 MB with Ubisoft Connect, and a lower frame rate). A [dep-caller] line in the log shows it stepped in. Turn it off if a game fails to start.", on: bcd.value("env.MADEIRA_DEP_CALLER") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_DEP_CALLER") == "1" }, set: { setBCDKey("env.MADEIRA_DEP_CALLER", $0 ? "1" : "") })) { settingTitle("Keep 64-bit games from turning off DEP (JIT pool, experimental)") }
+                    Toggle("Keep 64-bit games from turning off DEP (JIT pool, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DEP_CALLER") == "1" }, set: { setBCDKey("env.MADEIRA_DEP_CALLER", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_DEP_CALLER") == "1" {
+                        Text("Only a 32-bit program may change its DEP setting, as on Windows. Before, a 64-bit game that loaded a DLL without DEP support while any 32-bit program (a launcher or helper) was running turned DEP off for the whole session, and every 32-bit program's DLLs were then copied into the JIT pool, taking room the game's own code needs (from upstream Madeira: about 50 MB with Ubisoft Connect, and a lower frame rate). A [dep-caller] line in the log shows it stepped in. Turn it off if a game fails to start.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream Madeira PR #609: opt-in (build/ntdll-unix/server_ios.c)
-                    settingRow("Reuse slots of child programs that have ended (experimental)", "env.MADEIRA_PROC_SLOT_REUSE", note: "Madeira had room for 64 child programs per session in total, even after earlier ones ended, so a launcher that starts a helper now and then could no longer start the game or a crash handler after a while ([Wine child] proc-socket table FULL in the log). With this on, a slot is reused once its program has ended (from upstream Madeira). Turn it off if programs fail to start or the session freezes.", on: bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" }, set: { setBCDKey("env.MADEIRA_PROC_SLOT_REUSE", $0 ? "1" : "") })) { settingTitle("Reuse slots of child programs that have ended (experimental)") }
+                    Toggle("Reuse slots of child programs that have ended (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" }, set: { setBCDKey("env.MADEIRA_PROC_SLOT_REUSE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" {
+                        Text("Madeira had room for 64 child programs per session in total, even after earlier ones ended, so a launcher that starts a helper now and then could no longer start the game or a crash handler after a while ([Wine child] proc-socket table FULL in the log). With this on, a slot is reused once its program has ended (from upstream Madeira). Turn it off if programs fail to start or the session freezes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge nofootprint-probe (WindowsiOS's ledger-exempt memory): opt-in, diagnostic only
-                    settingRow("Test memory that does not count toward the limit (diagnostic)", "env.MADEIRA_NOFOOTPRINT_PROBE", note: "At game start, while the debugger is attached, Madeira briefly takes 256 MB four different ways, writes to it and frees it, and logs ([nofp-probe]) whether iOS counted it toward the app's memory limit. Nothing else changes; start takes about a second longer. Send the log, then turn it off.", on: bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" }, set: { setBCDKey("env.MADEIRA_NOFOOTPRINT_PROBE", $0 ? "1" : "") })) { settingTitle("Test memory that does not count toward the limit (diagnostic)") }
+                    Toggle("Test memory that does not count toward the limit (diagnostic)", isOn: Binding(get: { bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" }, set: { setBCDKey("env.MADEIRA_NOFOOTPRINT_PROBE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" {
+                        Text("At game start, while the debugger is attached, Madeira briefly takes 256 MB four different ways, writes to it and frees it, and logs ([nofp-probe]) whether iOS counted it toward the app's memory limit. Nothing else changes; start takes about a second longer. Send the log, then turn it off.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.653: opt-in here (tools/patch-fex-ios-bcd653-optin.py)
-                    settingRow("Emulator crash fixes from BCD 0.1.653 (FEX, experimental)", "env.MADEIRA_FEX_BCD_FIXES", note: "Three fixes from BCD for 64-bit games: helper programs a game starts (services.exe, cmd.exe and the like) no longer crash at once in the emulator; quitting a game no longer crashes in the emulator now and then (about 3 in 100 exits in BCD's logs); a thread that ends no longer leaves a stale pointer behind that a later error could crash on. A [fex-bcd-fixes] line in the log says it is on. Turn it off if the game hangs at start or on exit.", on: bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_BCD_FIXES", $0 ? "1" : "") })) { settingTitle("Emulator crash fixes from BCD 0.1.653 (FEX, experimental)") }
+                    Toggle("Emulator crash fixes from BCD 0.1.653 (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_BCD_FIXES", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" {
+                        Text("Three fixes from BCD for 64-bit games: helper programs a game starts (services.exe, cmd.exe and the like) no longer crash at once in the emulator; quitting a game no longer crashes in the emulator now and then (about 3 in 100 exits in BCD's logs); a thread that ends no longer leaves a stale pointer behind that a later error could crash on. A [fex-bcd-fixes] line in the log says it is on. Turn it off if the game hangs at start or on exit.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c cpu-spin)
-                    settingRow("Keep one core busy so iOS raises the CPU speed (experimental)", "env.MADEIRA_CPU_SPIN", note: "One extra thread does nothing but spin while the game shows frames. The cores of a group share one speed, so a thread that is always busy may make iOS run the game's threads next to it faster. It burns a core's worth of battery and heat, and may do nothing or make the game slower; turn it off then. Read when the game starts ([cpu-spin] in the log).", on: bcd.value("env.MADEIRA_CPU_SPIN") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_CPU_SPIN") == "1" }, set: { setBCDKey("env.MADEIRA_CPU_SPIN", $0 ? "1" : "") })) { settingTitle("Keep one core busy so iOS raises the CPU speed (experimental)") }
+                    Toggle("Keep one core busy so iOS raises the CPU speed (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_CPU_SPIN") == "1" }, set: { setBCDKey("env.MADEIRA_CPU_SPIN", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_CPU_SPIN") == "1" {
+                        Text("One extra thread does nothing but spin while the game shows frames. The cores of a group share one speed, so a thread that is always busy may make iOS run the game's threads next to it faster. It burns a core's worth of battery and heat, and may do nothing or make the game slower; turn it off then. Read when the game starts ([cpu-spin] in the log).")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c MADEIRA_THREAD_RT), God of War's thread names
-                    settingRow("Run God of War's worker and render threads as real-time (experimental)", "env.MADEIRA_THREAD_RT", note: "Gives the named threads the real-time scheduling audio threads get, ahead of everything else, to see whether iOS then runs them on the performance cores at full speed. Can stutter, break the sound or do nothing; turn it off if the game gets worse. Read when the game starts ([thread-qos] in the log).", on: !bcd.value("env.MADEIRA_THREAD_RT").isEmpty) {
-                        Toggle(isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_RT").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_RT", $0 ? "TaskManager*;DxRenderThread*;dxmt-encode-thr*" : "") })) { settingTitle("Run God of War's worker and render threads as real-time (experimental)") }
+                    Toggle("Run God of War's worker and render threads as real-time (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_RT").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_RT", $0 ? "TaskManager*;DxRenderThread*;dxmt-encode-thr*" : "") }))
+                    if !bcd.value("env.MADEIRA_THREAD_RT").isEmpty {
+                        Text("Gives the named threads the real-time scheduling audio threads get, ahead of everything else, to see whether iOS then runs them on the performance cores at full speed. Can stutter, break the sound or do nothing; turn it off if the game gets worse. Read when the game starts ([thread-qos] in the log).")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c frame-wg, tools/patch-winemetal-frame-wg.py)
-                    settingRow("Tell iOS each frame's deadline (experimental)", "env.MADEIRA_FRAME_WG", note: "iOS picks which cores a thread gets and how fast they run from how busy the thread looks, and a game here looks idle to it: God of War ran its fights on the efficiency cores with the performance cores at their lowest speed. This puts the game's threads in one work group and marks every frame as work due in 1/fps, so iOS is told when frames come late. Whether iOS answers with faster cores is not known yet; it can also cost battery and heat. Read when the game starts ([frame-wg] in the log).", on: !bcd.value("env.MADEIRA_FRAME_WG").isEmpty) {
-                        bcdPicker("Tell iOS each frame's deadline (experimental)", "env.MADEIRA_FRAME_WG", [("", "Off (default)"), ("30", "30 fps"), ("40", "40 fps"), ("60", "60 fps")])
+                    bcdPicker("Tell iOS each frame's deadline (experimental)", "env.MADEIRA_FRAME_WG", [("", "Off (default)"), ("30", "30 fps"), ("40", "40 fps"), ("60", "60 fps")])
+                    if !bcd.value("env.MADEIRA_FRAME_WG").isEmpty {
+                        Text("iOS picks which cores a thread gets and how fast they run from how busy the thread looks, and a game here looks idle to it: God of War ran its fights on the efficiency cores with the performance cores at their lowest speed. This puts the game's threads in one work group and marks every frame as work due in 1/fps, so iOS is told when frames come late. Whether iOS answers with faster cores is not known yet; it can also cost battery and heat. Read when the game starts ([frame-wg] in the log).")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge Playport fex 0083: opt-in (tools/patch-fex-ios-pause.py)
-                    settingRow("Spin-wait loops (x86 PAUSE; FEX, experimental)", "env.MADEIRA_FEX_PAUSE", note: "What x86 PAUSE, which game threads run while they wait for each other, becomes. Rest the core: ARM's WFE, the core waits for an event instead of spinning (from Playport; The Witcher 3 went from 22.4 to 24.4 fps). Give the core away: every 128th PAUSE of a thread hands its core to a waiting thread, if there is one, and the thread waits at the lowest priority until it runs again. Let a waiting thread in: the same without lowering the priority. Sleep briefly: every 128th PAUSE takes the thread off its core for a moment, which leaves the most power and heat budget to the threads doing work. The \"sooner\" choices do it at every 16th. 64-bit games; read when the game starts ([fex-pause] in the log says which is on). Go back to the default if the game stutters or gets slower.", on: !bcd.value("env.MADEIRA_FEX_PAUSE").isEmpty) {
-                        bcdPicker("Spin-wait loops (x86 PAUSE; FEX, experimental)", "env.MADEIRA_FEX_PAUSE", [("", "Spin at full speed (default)"), ("wfe", "Rest the core (wfe)"), ("yield-os", "Give the core away (yield-os)"), ("yield-os:16", "Give the core away sooner (yield-os:16)"), ("yield-sw", "Let a waiting thread in (yield-sw)"), ("wait-os", "Sleep briefly (wait-os)"), ("wait-os:16", "Sleep briefly, sooner (wait-os:16)")])
+                    bcdPicker("Spin-wait loops (x86 PAUSE; FEX, experimental)", "env.MADEIRA_FEX_PAUSE", [("", "Spin at full speed (default)"), ("wfe", "Rest the core (wfe)"), ("yield-os", "Give the core away (yield-os)"), ("yield-os:16", "Give the core away sooner (yield-os:16)"), ("yield-sw", "Let a waiting thread in (yield-sw)"), ("wait-os", "Sleep briefly (wait-os)"), ("wait-os:16", "Sleep briefly, sooner (wait-os:16)")])
+                    if !bcd.value("env.MADEIRA_FEX_PAUSE").isEmpty {
+                        Text("What x86 PAUSE, which game threads run while they wait for each other, becomes. Rest the core: ARM's WFE, the core waits for an event instead of spinning (from Playport; The Witcher 3 went from 22.4 to 24.4 fps). Give the core away: every 128th PAUSE of a thread hands its core to a waiting thread, if there is one, and the thread waits at the lowest priority until it runs again. Let a waiting thread in: the same without lowering the priority. Sleep briefly: every 128th PAUSE takes the thread off its core for a moment, which leaves the most power and heat budget to the threads doing work. The \"sooner\" choices do it at every 16th. 64-bit games; read when the game starts ([fex-pause] in the log says which is on). Go back to the default if the game stutters or gets slower.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge Playport wine-pe 0050: opt-in (tools/patch-wine-ntdll-x64fast.py, ntdll-x64fast.dll)
-                    settingRow("Critical sections without leaving the emulator (64-bit, experimental)", "env.MADEIRA_X64_CS_FASTPATH", note: "A free lock the game takes or releases through EnterCriticalSection / LeaveCriticalSection is handled inside the emulator instead of a round trip into ARM64 Windows code; a busy lock still goes to Windows as before (from Playport; Red Dead Redemption 2 gained 2-6% fps and used 5-11% less CPU power together with other changes). Uses ntdll-x64fast.dll (not together with env.MADEIRA_NTDLL_PROTON = 1). Turn it off if the game freezes or crashes.", on: bcd.value("env.MADEIRA_X64_CS_FASTPATH") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_X64_CS_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_X64_CS_FASTPATH", $0 ? "1" : "") })) { settingTitle("Critical sections without leaving the emulator (64-bit, experimental)") }
+                    Toggle("Critical sections without leaving the emulator (64-bit, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_X64_CS_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_X64_CS_FASTPATH", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_X64_CS_FASTPATH") == "1" {
+                        Text("A free lock the game takes or releases through EnterCriticalSection / LeaveCriticalSection is handled inside the emulator instead of a round trip into ARM64 Windows code; a busy lock still goes to Windows as before (from Playport; Red Dead Redemption 2 gained 2-6% fps and used 5-11% less CPU power together with other changes). Uses ntdll-x64fast.dll (not together with env.MADEIRA_NTDLL_PROTON = 1). Turn it off if the game freezes or crashes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge Playport wine-pe 0052 + fex 0061: opt-in (ntdll-x64fast.dll, tools/patch-fex-ios-rdtsc-selfsync.py)
-                    settingRow("Timer reads without leaving the emulator (64-bit, experimental)", "env.MADEIRA_X64_QPC_FASTPATH", note: "QueryPerformanceCounter, which game engines call thousands of times a second, is answered inside the emulator from the CPU timer with the same value Windows code would give (from Playport). Uses ntdll-x64fast.dll (not together with env.MADEIRA_NTDLL_PROTON = 1). Turn it off if the game runs too fast or too slow, its timing jitters, or it freezes.", on: bcd.value("env.MADEIRA_X64_QPC_FASTPATH") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_X64_QPC_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_X64_QPC_FASTPATH", $0 ? "1" : "") })) { settingTitle("Timer reads without leaving the emulator (64-bit, experimental)") }
+                    Toggle("Timer reads without leaving the emulator (64-bit, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_X64_QPC_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_X64_QPC_FASTPATH", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_X64_QPC_FASTPATH") == "1" {
+                        Text("QueryPerformanceCounter, which game engines call thousands of times a second, is answered inside the emulator from the CPU timer with the same value Windows code would give (from Playport). Uses ntdll-x64fast.dll (not together with env.MADEIRA_NTDLL_PROTON = 1). Turn it off if the game runs too fast or too slow, its timing jitters, or it freezes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge typed-view-shadow / typed-view-align (from BCD 0.1.653): opt-in, madeira-d3d12 only
-                    settingRow("Fix misaligned typed buffers with aligned copies (Direct3D 12, experimental)", "typed-view-shadow", note: "Small data arrays the game writes every frame and the GPU reads as typed buffers are copied to a 16-byte-aligned place first, because the GPU would otherwise read them a few bytes early (from BCD; with the next switch it fixed DRAGON BALL: Sparking! ZERO's green-washed menus, black floors and block noise in cutscenes). The first start after turning it on may look washed out while shaders are rebuilt; start the game again. Costs a little CPU. Turn it off if the game gets slower or new glitches appear.", on: bcd.value("typed-view-shadow") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("typed-view-shadow") == "1" }, set: { setBCDKey("typed-view-shadow", $0 ? "1" : "") })) { settingTitle("Fix misaligned typed buffers with aligned copies (Direct3D 12, experimental)") }
+                    Toggle("Fix misaligned typed buffers with aligned copies (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("typed-view-shadow") == "1" }, set: { setBCDKey("typed-view-shadow", $0 ? "1" : "") }))
+                    if bcd.value("typed-view-shadow") == "1" {
+                        Text("Small data arrays the game writes every frame and the GPU reads as typed buffers are copied to a 16-byte-aligned place first, because the GPU would otherwise read them a few bytes early (from BCD; with the next switch it fixed DRAGON BALL: Sparking! ZERO's green-washed menus, black floors and block noise in cutscenes). The first start after turning it on may look washed out while shaders are rebuilt; start the game again. Costs a little CPU. Turn it off if the game gets slower or new glitches appear.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Start typed buffers at their first element (Direct3D 12, experimental)", "typed-view-align", note: "A typed buffer view's texture starts exactly at its first element instead of 64 bytes before it, where a quick GPU test at the first view shows this device reads such textures right (typed-view-align = 4, from BCD; recommended there for DRAGON BALL: Sparking! ZERO together with the switch above). Turn it off if textures or lighting flicker or turn black.", on: bcd.value("typed-view-align") == "4") {
-                        Toggle(isOn: Binding(get: { bcd.value("typed-view-align") == "4" }, set: { setBCDKey("typed-view-align", $0 ? "4" : "") })) { settingTitle("Start typed buffers at their first element (Direct3D 12, experimental)") }
+                    Toggle("Start typed buffers at their first element (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("typed-view-align") == "4" }, set: { setBCDKey("typed-view-align", $0 ? "4" : "") }))
+                    if bcd.value("typed-view-align") == "4" {
+                        Text("A typed buffer view's texture starts exactly at its first element instead of 64 bytes before it, where a quick GPU test at the first view shows this device reads such textures right (typed-view-align = 4, from BCD; recommended there for DRAGON BALL: Sparking! ZERO together with the switch above). Turn it off if textures or lighting flicker or turn black.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge 2026-11-22 upstream daily check: willfaust/Madeira PR #632 and Porthole 1.4.0 (opt-in)
-                    settingRow("Cap anisotropic filtering at 4x (Direct3D 12, experimental)", "sampler-max-aniso", note: "Texture samplers that ask for 8x or 16x anisotropic filtering get 4x instead, which saves GPU time on every textured pixel (from Madeira PR #632: Path of Exile 2 was GPU-bound on it). Textures seen at a steep angle, like floors in the distance, can look a little blurrier. No shader is converted again. Turn it off if textures look worse than the fps gained.", on: bcd.value("sampler-max-aniso") == "4") {
-                        Toggle(isOn: Binding(get: { bcd.value("sampler-max-aniso") == "4" }, set: { setBCDKey("sampler-max-aniso", $0 ? "4" : "") })) { settingTitle("Cap anisotropic filtering at 4x (Direct3D 12, experimental)") }
+                    Toggle("Cap anisotropic filtering at 4x (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("sampler-max-aniso") == "4" }, set: { setBCDKey("sampler-max-aniso", $0 ? "4" : "") }))
+                    if bcd.value("sampler-max-aniso") == "4" {
+                        Text("Texture samplers that ask for 8x or 16x anisotropic filtering get 4x instead, which saves GPU time on every textured pixel (from Madeira PR #632: Path of Exile 2 was GPU-bound on it). Textures seen at a steep angle, like floors in the distance, can look a little blurrier. No shader is converted again. Turn it off if textures look worse than the fps gained.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Command-list reset sleeps instead of spinning (Direct3D 12, experimental)", "reset-wait-event", note: "When the game resets a command list the GPU worker is still using, the thread sleeps until it is woken instead of spinning, which spends less CPU (less heat) during pipeline-compile stalls (from Madeira PR #632). Turn it off if the game freezes or stutters more.", on: bcd.value("reset-wait-event") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("reset-wait-event") == "1" }, set: { setBCDKey("reset-wait-event", $0 ? "1" : "") })) { settingTitle("Command-list reset sleeps instead of spinning (Direct3D 12, experimental)") }
+                    Toggle("Command-list reset sleeps instead of spinning (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("reset-wait-event") == "1" }, set: { setBCDKey("reset-wait-event", $0 ? "1" : "") }))
+                    if bcd.value("reset-wait-event") == "1" {
+                        Text("When the game resets a command list the GPU worker is still using, the thread sleeps until it is woken instead of spinning, which spends less CPU (less heat) during pipeline-compile stalls (from Madeira PR #632). Turn it off if the game freezes or stutters more.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Faster root descriptor lookup (Direct3D 12, experimental)", "root-cbv-fast", note: "A root constant buffer inside the same buffer as the previous one reuses that lookup instead of searching all resources again, which takes CPU work off the game's render threads (from Madeira PR #632; the log shows [perf] root-cbv-fast hit rates). Turn it off if anything draws wrongly.", on: bcd.value("root-cbv-fast") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("root-cbv-fast") == "1" }, set: { setBCDKey("root-cbv-fast", $0 ? "1" : "") })) { settingTitle("Faster root descriptor lookup (Direct3D 12, experimental)") }
+                    Toggle("Faster root descriptor lookup (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("root-cbv-fast") == "1" }, set: { setBCDKey("root-cbv-fast", $0 ? "1" : "") }))
+                    if bcd.value("root-cbv-fast") == "1" {
+                        Text("A root constant buffer inside the same buffer as the previous one reuses that lookup instead of searching all resources again, which takes CPU work off the game's render threads (from Madeira PR #632; the log shows [perf] root-cbv-fast hit rates). Turn it off if anything draws wrongly.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge willfaust/Madeira PR #632 (92520a5): opt-in, madeira-d3d12 only
-                    settingRow("Faster index/vertex buffer lookup (Direct3D 12, experimental)", "buf-bind-fast", note: "Each command list remembers the last eight buffers its index and vertex buffers were found in, so a new one inside them skips the search over all resources, which takes CPU work off the game's render threads (from Madeira PR #632; Path of Exile 2 spent 3-4% of each render thread on this search). The log shows [perf] buf-bind-fast hit rates. Turn it off if anything draws wrongly.", on: bcd.value("buf-bind-fast") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("buf-bind-fast") == "1" }, set: { setBCDKey("buf-bind-fast", $0 ? "1" : "") })) { settingTitle("Faster index/vertex buffer lookup (Direct3D 12, experimental)") }
+                    Toggle("Faster index/vertex buffer lookup (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("buf-bind-fast") == "1" }, set: { setBCDKey("buf-bind-fast", $0 ? "1" : "") }))
+                    if bcd.value("buf-bind-fast") == "1" {
+                        Text("Each command list remembers the last eight buffers its index and vertex buffers were found in, so a new one inside them skips the search over all resources, which takes CPU work off the game's render threads (from Madeira PR #632; Path of Exile 2 spent 3-4% of each render thread on this search). The log shows [perf] buf-bind-fast hit rates. Turn it off if anything draws wrongly.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Prefetch recorded commands during replay (Direct3D 12, experimental)", "replay-prefetch", note: "The thread that replays the game's command lists asks the CPU to load the command 12 steps ahead while it works on the current one, so less time is spent waiting on memory (from Madeira PR #632, the value it recommends for Path of Exile 2). Changes nothing the GPU sees.", on: bcd.value("replay-prefetch") == "12") {
-                        Toggle(isOn: Binding(get: { bcd.value("replay-prefetch") == "12" }, set: { setBCDKey("replay-prefetch", $0 ? "12" : "") })) { settingTitle("Prefetch recorded commands during replay (Direct3D 12, experimental)") }
+                    Toggle("Prefetch recorded commands during replay (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("replay-prefetch") == "12" }, set: { setBCDKey("replay-prefetch", $0 ? "12" : "") }))
+                    if bcd.value("replay-prefetch") == "12" {
+                        Text("The thread that replays the game's command lists asks the CPU to load the command 12 steps ahead while it works on the current one, so less time is spent waiting on memory (from Madeira PR #632, the value it recommends for Path of Exile 2). Changes nothing the GPU sees.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("More background pipeline builders (Direct3D 12, experimental)", "pso-async-threads", note: "Four threads instead of two build new GPU pipelines in the background, so a burst of new effects (new area, first fight) shows up sooner with fewer hitches (from Madeira PR #632). Uses more CPU while compiling, so the phone can get warmer. Has an effect only when background pipeline building (pso-async) is on.", on: bcd.value("pso-async-threads") == "4") {
-                        Toggle(isOn: Binding(get: { bcd.value("pso-async-threads") == "4" }, set: { setBCDKey("pso-async-threads", $0 ? "4" : "") })) { settingTitle("More background pipeline builders (Direct3D 12, experimental)") }
+                    Toggle("More background pipeline builders (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("pso-async-threads") == "4" }, set: { setBCDKey("pso-async-threads", $0 ? "4" : "") }))
+                    if bcd.value("pso-async-threads") == "4" {
+                        Text("Four threads instead of two build new GPU pipelines in the background, so a burst of new effects (new area, first fight) shows up sooner with fewer hitches (from Madeira PR #632). Uses more CPU while compiling, so the phone can get warmer. Has an effect only when background pipeline building (pso-async) is on.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Fragment-stage waits with fence chain 3 (Direct3D 12, experimental)", "fence-chain-frag fence-chain", note: "Sets fence-chain = 3 and lets a render pass start its vertex work while the previous pass is still shading pixels, which can raise GPU throughput (from Madeira PR #632). Not covered: a vertex shader that reads what the previous pass drew, which would then flicker or break. Turning it off also turns fence-chain back to the default.", on: bcd.value("fence-chain-frag") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("fence-chain-frag") == "1" }, set: { setBCDKey("fence-chain-frag", $0 ? "1" : ""); setBCDKey("fence-chain", $0 ? "3" : "") })) { settingTitle("Fragment-stage waits with fence chain 3 (Direct3D 12, experimental)") }
+                    Toggle("Fragment-stage waits with fence chain 3 (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("fence-chain-frag") == "1" }, set: { setBCDKey("fence-chain-frag", $0 ? "1" : ""); setBCDKey("fence-chain", $0 ? "3" : "") }))
+                    if bcd.value("fence-chain-frag") == "1" {
+                        Text("Sets fence-chain = 3 and lets a render pass start its vertex work while the previous pass is still shading pixels, which can raise GPU throughput (from Madeira PR #632). Not covered: a vertex shader that reads what the previous pass drew, which would then flicker or break. Turning it off also turns fence-chain back to the default.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Move more upload buffers off app memory (Direct3D 12, experimental)", "upload-swap-min-kb", note: "CPU-visible buffers of 1 MB or more (instead of 8 MB) are put on file-backed storage, which iOS does not count against the app's memory limit (from Porthole 1.4.0). Can lower the memory peak that kills games while loading. May cost a little speed. Needs upload-swap, which is on by default.", on: bcd.value("upload-swap-min-kb") == "1024") {
-                        Toggle(isOn: Binding(get: { bcd.value("upload-swap-min-kb") == "1024" }, set: { setBCDKey("upload-swap-min-kb", $0 ? "1024" : "") })) { settingTitle("Move more upload buffers off app memory (Direct3D 12, experimental)") }
+                    Toggle("Move more upload buffers off app memory (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("upload-swap-min-kb") == "1024" }, set: { setBCDKey("upload-swap-min-kb", $0 ? "1024" : "") }))
+                    if bcd.value("upload-swap-min-kb") == "1024" {
+                        Text("CPU-visible buffers of 1 MB or more (instead of 8 MB) are put on file-backed storage, which iOS does not count against the app's memory limit (from Porthole 1.4.0). Can lower the memory peak that kills games while loading. May cost a little speed. Needs upload-swap, which is on by default.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Skip empty pages of DLL copies in the JIT pool (experimental)", "env.MADEIRA_POOL_TRIM", note: "DLLs copied into the JIT pool leave their all-zero gaps between sections untouched, so those pages cost no memory and are not kept warm (from Madeira PR #632: about 120 MB less in a Path of Exile 2 session at its stronger level; this switch uses the safer level 1). The log shows [pool-trim] lines. Turn it off if a game crashes at start.", on: bcd.value("env.MADEIRA_POOL_TRIM") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_POOL_TRIM") == "1" }, set: { setBCDKey("env.MADEIRA_POOL_TRIM", $0 ? "1" : "") })) { settingTitle("Skip empty pages of DLL copies in the JIT pool (experimental)") }
+                    Toggle("Skip empty pages of DLL copies in the JIT pool (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_POOL_TRIM") == "1" }, set: { setBCDKey("env.MADEIRA_POOL_TRIM", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_POOL_TRIM") == "1" {
+                        Text("DLLs copied into the JIT pool leave their all-zero gaps between sections untouched, so those pages cost no memory and are not kept warm (from Madeira PR #632: about 120 MB less in a Path of Exile 2 session at its stronger level; this switch uses the safer level 1). The log shows [pool-trim] lines. Turn it off if a game crashes at start.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.712 change: opt-in
-                    settingRow("Run a big x64 program from its file when the JIT pool is full (experimental)", "env.MADEIRA_X64_IMAGE_NOCOPY_FIT", note: "An x64-only EXE or DLL whose JIT pool copy cannot fit right now (the pool is too full, or the file is bigger than the whole pool) runs from its loaded file instead of failing to load with [jit-pool] EXHAUSTED (from BCD 0.1.712). Files that fit keep their copy, so nothing changes for a game that starts today. The log shows [x64-image] ... MADEIRA_X64_IMAGE_NOCOPY_FIT lines.", on: bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_FIT") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_FIT") == "1" }, set: { setBCDKey("env.MADEIRA_X64_IMAGE_NOCOPY_FIT", $0 ? "1" : "") })) { settingTitle("Run a big x64 program from its file when the JIT pool is full (experimental)") }
+                    Toggle("Run a big x64 program from its file when the JIT pool is full (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_FIT") == "1" }, set: { setBCDKey("env.MADEIRA_X64_IMAGE_NOCOPY_FIT", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_FIT") == "1" {
+                        Text("An x64-only EXE or DLL whose JIT pool copy cannot fit right now (the pool is too full, or the file is bigger than the whole pool) runs from its loaded file instead of failing to load with [jit-pool] EXHAUSTED (from BCD 0.1.712). Files that fit keep their copy, so nothing changes for a game that starts today. The log shows [x64-image] ... MADEIRA_X64_IMAGE_NOCOPY_FIT lines.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.682 Direct3D 12 change: opt-in, madeira-d3d12 only
-                    settingRow("Release textures after the GPU lets go (Direct3D 12, experimental)", "tex-defer", note: "A texture the game releases is kept until two more GPU command buffers have finished instead of being freed at once, because Metal still touches it for a moment after the game's fence says the GPU is done (from BCD 0.1.682: fixed skate. crashing in about 2 of 10 launches while loading). Can stop rare crashes during loading screens. Uses a little more memory for a frame or two. Turn it off if memory climbs or the game behaves worse.", on: bcd.value("tex-defer") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("tex-defer") == "1" }, set: { setBCDKey("tex-defer", $0 ? "1" : "") })) { settingTitle("Release textures after the GPU lets go (Direct3D 12, experimental)") }
+                    Toggle("Release textures after the GPU lets go (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("tex-defer") == "1" }, set: { setBCDKey("tex-defer", $0 ? "1" : "") }))
+                    if bcd.value("tex-defer") == "1" {
+                        Text("A texture the game releases is kept until two more GPU command buffers have finished instead of being freed at once, because Metal still touches it for a moment after the game's fence says the GPU is done (from BCD 0.1.682: fixed skate. crashing in about 2 of 10 launches while loading). Can stop rare crashes during loading screens. Uses a little more memory for a frame or two. Turn it off if memory climbs or the game behaves worse.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD rp-lean: opt-in (tools/patch-winemetal-rp-lean.py)
-                    settingRow("Leaner render pass setup (Direct3D 11 and 12, experimental)", "rp-lean", note: "Every render pass set up all eight colour outputs in Metal (about 240 calls and eight allocations) though a pass uses one to five. With this on only the outputs in use are set up; Metal gets the same pass (BCD's default). Saves CPU time in games with hundreds of passes a frame. Turn it off if the picture changes.", on: bcd.value("rp-lean") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("rp-lean") == "1" }, set: { setBCDKey("rp-lean", $0 ? "1" : "") })) { settingTitle("Leaner render pass setup (Direct3D 11 and 12, experimental)") }
+                    Toggle("Leaner render pass setup (Direct3D 11 and 12, experimental)", isOn: Binding(get: { bcd.value("rp-lean") == "1" }, set: { setBCDKey("rp-lean", $0 ? "1" : "") }))
+                    if bcd.value("rp-lean") == "1" {
+                        Text("Every render pass set up all eight colour outputs in Metal (about 240 calls and eight allocations) though a pass uses one to five. With this on only the outputs in use are set up; Metal gets the same pass (BCD's default). Saves CPU time in games with hundreds of passes a frame. Turn it off if the picture changes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD heap-untracked: opt-in (tools/patch-winemetal-heap-untracked.py)
-                    settingRow("Untracked texture heaps (Direct3D 12, experimental)", "heap-untracked", note: "Metal tracked each Direct3D 12 heap as a whole: a write to one texture made work on every other texture of that heap wait. With this on the heaps are untracked and the Direct3D 12 layer's own ordering (fence-chain = 1, the default) is relied on (from BCD, recommended there for Red Dead Redemption 2). Turn it off if textures flicker or show garbage.", on: bcd.value("heap-untracked") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("heap-untracked") == "1" }, set: { setBCDKey("heap-untracked", $0 ? "1" : "") })) { settingTitle("Untracked texture heaps (Direct3D 12, experimental)") }
+                    Toggle("Untracked texture heaps (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("heap-untracked") == "1" }, set: { setBCDKey("heap-untracked", $0 ? "1" : "") }))
+                    if bcd.value("heap-untracked") == "1" {
+                        Text("Metal tracked each Direct3D 12 heap as a whole: a write to one texture made work on every other texture of that heap wait. With this on the heaps are untracked and the Direct3D 12 layer's own ordering (fence-chain = 1, the default) is relied on (from BCD, recommended there for Red Dead Redemption 2). Turn it off if textures flicker or show garbage.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.721 Direct3D 12 change: opt-in, madeira-d3d12 only
-                    settingRow("Neutralise second-output blends Metal would crash on (Direct3D 12, experimental)", "src1-neutralise", note: "Metal ends the game (a validation assertion) when a blend reads the pixel shader's second output on any render target but the first, or beside a second target; Direct3D 12 games can leave such blend settings on targets that never use them. With this on, those blend factors are removed before the pipeline is built, so the game keeps running (from BCD 0.1.721: Cyberpunk 2077). Only helps a Direct3D 12 game that closes with no error at a certain scene; the log shows [madeira-d3d12] src1-neutralise when it steps in. Turn it off if blending looks wrong.", on: bcd.value("src1-neutralise") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("src1-neutralise") == "1" }, set: { setBCDKey("src1-neutralise", $0 ? "1" : "") })) { settingTitle("Neutralise second-output blends Metal would crash on (Direct3D 12, experimental)") }
+                    Toggle("Neutralise second-output blends Metal would crash on (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("src1-neutralise") == "1" }, set: { setBCDKey("src1-neutralise", $0 ? "1" : "") }))
+                    if bcd.value("src1-neutralise") == "1" {
+                        Text("Metal ends the game (a validation assertion) when a blend reads the pixel shader's second output on any render target but the first, or beside a second target; Direct3D 12 games can leave such blend settings on targets that never use them. With this on, those blend factors are removed before the pipeline is built, so the game keeps running (from BCD 0.1.721: Cyberpunk 2077). Only helps a Direct3D 12 game that closes with no error at a certain scene; the log shows [madeira-d3d12] src1-neutralise when it steps in. Turn it off if blending looks wrong.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.665 Direct3D 12 change: opt-in, madeira-d3d12 only
-                    settingRow("Draw blends that need a missing second shader output (Direct3D 12, experimental)", "dual-source-drop", note: "A pipeline whose blending reads a second pixel-shader output that the converted shader does not write is refused by Metal, and everything drawn with it was left out. With this on, such a pipeline is built again without that part of the blend, so the object is drawn (from BCD 0.1.665: Freddy's House, Poppy Playtime, ReSkate). Can bring back missing effects or objects; their blending may be slightly off. Turn it off if something looks worse.", on: bcd.value("dual-source-drop") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("dual-source-drop") == "1" }, set: { setBCDKey("dual-source-drop", $0 ? "1" : "") })) { settingTitle("Draw blends that need a missing second shader output (Direct3D 12, experimental)") }
+                    Toggle("Draw blends that need a missing second shader output (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("dual-source-drop") == "1" }, set: { setBCDKey("dual-source-drop", $0 ? "1" : "") }))
+                    if bcd.value("dual-source-drop") == "1" {
+                        Text("A pipeline whose blending reads a second pixel-shader output that the converted shader does not write is refused by Metal, and everything drawn with it was left out. With this on, such a pipeline is built again without that part of the blend, so the object is drawn (from BCD 0.1.665: Freddy's House, Poppy Playtime, ReSkate). Can bring back missing effects or objects; their blending may be slightly off. Turn it off if something looks worse.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.659 Direct3D 12 changes: opt-in, madeira-d3d12 only
-                    settingRow("Make typed buffer views outside the view lock (Direct3D 12, experimental)", "typed-view-unlocked", note: "Game threads that create many typed buffer views at once no longer wait for each other while each view's GPU texture is made; a view two threads make at the same time is kept once (from BCD; The Last of Us Part I waited about 1 second per second on this lock). Not used for views made with the typed-buffer alignment or copy switches above. Turn it off if the game crashes or textures go wrong.", on: bcd.value("typed-view-unlocked") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("typed-view-unlocked") == "1" }, set: { setBCDKey("typed-view-unlocked", $0 ? "1" : "") })) { settingTitle("Make typed buffer views outside the view lock (Direct3D 12, experimental)") }
+                    Toggle("Make typed buffer views outside the view lock (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("typed-view-unlocked") == "1" }, set: { setBCDKey("typed-view-unlocked", $0 ? "1" : "") }))
+                    if bcd.value("typed-view-unlocked") == "1" {
+                        Text("Game threads that create many typed buffer views at once no longer wait for each other while each view's GPU texture is made; a view two threads make at the same time is kept once (from BCD; The Last of Us Part I waited about 1 second per second on this lock). Not used for views made with the typed-buffer alignment or copy switches above. Turn it off if the game crashes or textures go wrong.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Clear typed buffers per element (Direct3D 12, experimental)", "uav-typed-buf-clear", note: "A clear of a typed buffer writes the game's four values into each element in the buffer's format, as Direct3D 12 does, instead of the first value everywhere (from BCD; fixed The Last of Us Part I's missing lighting and trails). Turn it off if lighting or effects look wrong.", on: bcd.value("uav-typed-buf-clear") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("uav-typed-buf-clear") == "1" }, set: { setBCDKey("uav-typed-buf-clear", $0 ? "1" : "") })) { settingTitle("Clear typed buffers per element (Direct3D 12, experimental)") }
+                    Toggle("Clear typed buffers per element (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("uav-typed-buf-clear") == "1" }, set: { setBCDKey("uav-typed-buf-clear", $0 ? "1" : "") }))
+                    if bcd.value("uav-typed-buf-clear") == "1" {
+                        Text("A clear of a typed buffer writes the game's four values into each element in the buffer's format, as Direct3D 12 does, instead of the first value everywhere (from BCD; fixed The Last of Us Part I's missing lighting and trails). Turn it off if lighting or effects look wrong.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Read time without the slow shared-page trap (Direct3D 12, experimental)", "tick-ms", note: "The Direct3D 12 layer times its own work (each new shader pipeline, the pipeline archive, frame pacing) from the CPU's timer instead of GetTickCount, which on iOS costs an exception each call (from BCD). Can shorten shader-compile stutters a little. Turn it off if frame pacing or the pipeline archive behaves differently.", on: bcd.value("tick-ms") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("tick-ms") == "1" }, set: { setBCDKey("tick-ms", $0 ? "1" : "") })) { settingTitle("Read time without the slow shared-page trap (Direct3D 12, experimental)") }
+                    Toggle("Read time without the slow shared-page trap (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("tick-ms") == "1" }, set: { setBCDKey("tick-ms", $0 ? "1" : "") }))
+                    if bcd.value("tick-ms") == "1" {
+                        Text("The Direct3D 12 layer times its own work (each new shader pipeline, the pipeline archive, frame pacing) from the CPU's timer instead of GetTickCount, which on iOS costs an exception each call (from BCD). Can shorten shader-compile stutters a little. Turn it off if frame pacing or the pipeline archive behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.659 / Porthole 0143: opt-in (tools/patch-fex-ios-callret-lean.py)
-                    settingRow("Leaner returns from game function calls (FEX, experimental)", "env.MADEIRA_FEX_CALLRET_LEAN", note: "The emulator leaves out a redundant thread-suspend check at the point every x86 function call returns to: two instructions fewer per call, slightly less JIT code (from BCD and Porthole, an A/B experiment there). 64-bit games. Turn it off if the game hangs, freezes when pausing or quitting, or crashes.", on: bcd.value("env.MADEIRA_FEX_CALLRET_LEAN") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_CALLRET_LEAN") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_CALLRET_LEAN", $0 ? "1" : "") })) { settingTitle("Leaner returns from game function calls (FEX, experimental)") }
+                    Toggle("Leaner returns from game function calls (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_CALLRET_LEAN") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_CALLRET_LEAN", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_CALLRET_LEAN") == "1" {
+                        Text("The emulator leaves out a redundant thread-suspend check at the point every x86 function call returns to: two instructions fewer per call, slightly less JIT code (from BCD and Porthole, an A/B experiment there). 64-bit games. Turn it off if the game hangs, freezes when pausing or quitting, or crashes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge Playport fex 0071 (alias item): opt-in (tools/patch-fex-ios-alias-granules.py)
-                    settingRow("Faster calls from the game into system DLLs (FEX, experimental)", "env.MADEIRA_FEX_ALIAS_GRANULES", note: "Every call from the game's x86 code into an ARM64EC DLL (Direct3D 11, DXGI, XAudio2, kernel32) has to find the DLL's runnable copy; the emulator searched a list of a few hundred images for it, and searched all of it for nothing when the address was already the copy. With this on it is one table lookup (from Playport; BCD measured the search at 42-52 % of Direct3D 11 render threads' CPU). 64-bit games. Turn it off if the game crashes or hangs while starting or loading.", on: bcd.value("env.MADEIRA_FEX_ALIAS_GRANULES") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_ALIAS_GRANULES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_ALIAS_GRANULES", $0 ? "1" : "") })) { settingTitle("Faster calls from the game into system DLLs (FEX, experimental)") }
+                    Toggle("Faster calls from the game into system DLLs (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_ALIAS_GRANULES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_ALIAS_GRANULES", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_ALIAS_GRANULES") == "1" {
+                        Text("Every call from the game's x86 code into an ARM64EC DLL (Direct3D 11, DXGI, XAudio2, kernel32) has to find the DLL's runnable copy; the emulator searched a list of a few hundred images for it, and searched all of it for nothing when the address was already the copy. With this on it is one table lookup (from Playport; BCD measured the search at 42-52 % of Direct3D 11 render threads' CPU). 64-bit games. Turn it off if the game crashes or hangs while starting or loading.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.573 callret-elide: opt-in (tools/patch-fex-ios-callret-elide.py)
-                    settingRow("No call-return bookkeeping in translated code (FEX, experimental)", "env.MADEIRA_FEX_CALLRET_ELIDE", note: "The emulator keeps a shadow stack of return addresses that nothing reads on iOS: about nine instructions at every x86 call and nine more at every return. With this on it is not kept (BCD's default). 64-bit games. It replaces Trust the call-return prediction (env.MADEIRA_CALLRET_TRUST) and Pop call-return entries, which then do nothing. Turn it off if the game crashes.", on: bcd.value("env.MADEIRA_FEX_CALLRET_ELIDE") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_CALLRET_ELIDE") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_CALLRET_ELIDE", $0 ? "1" : "") })) { settingTitle("No call-return bookkeeping in translated code (FEX, experimental)") }
+                    Toggle("No call-return bookkeeping in translated code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_CALLRET_ELIDE") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_CALLRET_ELIDE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_CALLRET_ELIDE") == "1" {
+                        Text("The emulator keeps a shadow stack of return addresses that nothing reads on iOS: about nine instructions at every x86 call and nine more at every return. With this on it is not kept (BCD's default). 64-bit games. It replaces Trust the call-return prediction (env.MADEIRA_CALLRET_TRUST) and Pop call-return entries, which then do nothing. Turn it off if the game crashes.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge Playport fex 0060: opt-in (tools/patch-fex-ios-ec-callret-pop.py)
-                    settingRow("Pop call-return entries when a system DLL returns (FEX, experimental)", "env.MADEIRA_FEX_EC_CALLRET_POP", note: "An indirect call from the game into an ARM64EC DLL left its entry on the emulator's return-address stack, so the returns above it were predicted wrong until the stack was reset. With this on the entry is popped when the DLL returns, as upstream FEX does (from Playport). Only matters together with Trust the call-return prediction (env.MADEIRA_CALLRET_TRUST = 1); does nothing with No call-return bookkeeping. 64-bit games. Turn it off if the game crashes while starting.", on: bcd.value("env.MADEIRA_FEX_EC_CALLRET_POP") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EC_CALLRET_POP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EC_CALLRET_POP", $0 ? "1" : "") })) { settingTitle("Pop call-return entries when a system DLL returns (FEX, experimental)") }
+                    Toggle("Pop call-return entries when a system DLL returns (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EC_CALLRET_POP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EC_CALLRET_POP", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_EC_CALLRET_POP") == "1" {
+                        Text("An indirect call from the game into an ARM64EC DLL left its entry on the emulator's return-address stack, so the returns above it were predicted wrong until the stack was reset. With this on the entry is popped when the DLL returns, as upstream FEX does (from Playport). Only matters together with Trust the call-return prediction (env.MADEIRA_CALLRET_TRUST = 1); does nothing with No call-return bookkeeping. 64-bit games. Turn it off if the game crashes while starting.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.653 DXMT fixes: opt-in, in d3d11-src.dll (tools/bcd653/patch-dxmt-bcd653-optin.py)
-                    settingRow("Direct3D 11 crash fixes from BCD 0.1.653 (experimental)", "env.MADEIRA_DXMT_BCD_FIXES env.MADEIRA_D3D11_SRC", note: "A texture larger than Direct3D 11 allows is refused the way Windows refuses it instead of crashing the game (The Witness, Tomb Raider), an update of a CPU-only buffer is skipped instead of crashing (FIFA 23), and a swap chain rotation request is answered instead of ending the game (SDL2 games). From BCD. These live in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if the game behaves differently.", on: bcd.value("env.MADEIRA_DXMT_BCD_FIXES") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_DXMT_BCD_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_DXMT_BCD_FIXES", $0 ? "1" : ""); setBCDKey("env.MADEIRA_D3D11_SRC", $0 ? "1" : "") })) { settingTitle("Direct3D 11 crash fixes from BCD 0.1.653 (experimental)") }
+                    Toggle("Direct3D 11 crash fixes from BCD 0.1.653 (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DXMT_BCD_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_DXMT_BCD_FIXES", $0 ? "1" : ""); setBCDKey("env.MADEIRA_D3D11_SRC", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_DXMT_BCD_FIXES") == "1" {
+                        Text("A texture larger than Direct3D 11 allows is refused the way Windows refuses it instead of crashing the game (The Witness, Tomb Raider), an update of a CPU-only buffer is skipped instead of crashing (FIFA 23), and a swap chain rotation request is answered instead of ending the game (SDL2 games). From BCD. These live in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if the game behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.665 DXMT opt-ins: in d3d11-src.dll (tools/bcd665/patch-dxmt-bcd665-optin.py)
-                    settingRow("Keep more recycled constant buffers (Direct3D 11, experimental)", "env.DXMT_DYN_KEEP env.MADEIRA_D3D11_SRC", note: "A small buffer the game refills on every draw keeps up to 1024 used copies for reuse instead of 64, so the game stops making and freeing thousands of GPU buffers a second (from BCD and upstream DXMT; Dark Souls III made 15-30 thousand a second, FromSoftware games such as Sekiro work the same way). Uses up to 4 MB more memory per such buffer. Lives in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if memory runs out or the game behaves differently.", on: !bcd.value("env.DXMT_DYN_KEEP").isEmpty && bcd.value("env.DXMT_DYN_KEEP") != "0") {
-                        Toggle(isOn: Binding(get: { !bcd.value("env.DXMT_DYN_KEEP").isEmpty && bcd.value("env.DXMT_DYN_KEEP") != "0" }, set: { setBCDKey("env.DXMT_DYN_KEEP", $0 ? "1024" : ""); setBCDKey("env.MADEIRA_D3D11_SRC", $0 ? "1" : "") })) { settingTitle("Keep more recycled constant buffers (Direct3D 11, experimental)") }
+                    Toggle("Keep more recycled constant buffers (Direct3D 11, experimental)", isOn: Binding(get: { !bcd.value("env.DXMT_DYN_KEEP").isEmpty && bcd.value("env.DXMT_DYN_KEEP") != "0" }, set: { setBCDKey("env.DXMT_DYN_KEEP", $0 ? "1024" : ""); setBCDKey("env.MADEIRA_D3D11_SRC", $0 ? "1" : "") }))
+                    if !bcd.value("env.DXMT_DYN_KEEP").isEmpty && bcd.value("env.DXMT_DYN_KEEP") != "0" {
+                        Text("A small buffer the game refills on every draw keeps up to 1024 used copies for reuse instead of 64, so the game stops making and freeing thousands of GPU buffers a second (from BCD and upstream DXMT; Dark Souls III made 15-30 thousand a second, FromSoftware games such as Sekiro work the same way). Uses up to 4 MB more memory per such buffer. Lives in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if memory runs out or the game behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Direct3D 11 sampler and compute fixes from upstream DXMT (experimental)", "env.MADEIRA_DXMT_UPSTREAM_FIXES env.MADEIRA_D3D11_SRC", note: "A texture sampler asking for more than 16x anisotropic filtering gets 16x instead of an out-of-range value, and after a deferred context or context-state switch the compute shaders get their own UAVs back instead of the pixel stage's (two fixes from DXMT's author, taken by BCD 0.1.665). Lives in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if the game looks or behaves differently.", on: bcd.value("env.MADEIRA_DXMT_UPSTREAM_FIXES") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_DXMT_UPSTREAM_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_DXMT_UPSTREAM_FIXES", $0 ? "1" : ""); setBCDKey("env.MADEIRA_D3D11_SRC", $0 ? "1" : "") })) { settingTitle("Direct3D 11 sampler and compute fixes from upstream DXMT (experimental)") }
+                    Toggle("Direct3D 11 sampler and compute fixes from upstream DXMT (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DXMT_UPSTREAM_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_DXMT_UPSTREAM_FIXES", $0 ? "1" : ""); setBCDKey("env.MADEIRA_D3D11_SRC", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_DXMT_UPSTREAM_FIXES") == "1" {
+                        Text("A texture sampler asking for more than 16x anisotropic filtering gets 16x instead of an out-of-range value, and after a deferred context or context-state switch the compute shaders get their own UAVs back instead of the pixel stage's (two fixes from DXMT's author, taken by BCD 0.1.665). Lives in the d3d11.dll built from DXMT's source, so this switch also turns on env.MADEIRA_D3D11_SRC (and turning it off turns both off). Turn it off if the game looks or behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge 2026-11-20: opt-ins in d3d11-src.dll (tools/d3d11-native-mem.c, tools/patch-dxmt-depth-equal-remap.py, tools/patch-dxmt-gow-exposure-filter.py)
-                    settingRow("Copy and clear memory natively in Direct3D 11 (experimental)", "env.MADEIRA_D3D11_NATIVE_MEM env.MADEIRA_D3D11_SRC", note: "The Direct3D 11 layer copies and clears memory with its own ARM64 code instead of the Windows C library's x86-64 routines, which run through the emulator (God of War: about 13 to 17 fps in its heaviest scenes). Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if the game crashes or the picture breaks.", on: bcd.value("env.MADEIRA_D3D11_NATIVE_MEM") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_D3D11_NATIVE_MEM") == "1" }, set: { setBCDKey("env.MADEIRA_D3D11_NATIVE_MEM", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } })) { settingTitle("Copy and clear memory natively in Direct3D 11 (experimental)") }
+                    Toggle("Copy and clear memory natively in Direct3D 11 (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_D3D11_NATIVE_MEM") == "1" }, set: { setBCDKey("env.MADEIRA_D3D11_NATIVE_MEM", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
+                    if bcd.value("env.MADEIRA_D3D11_NATIVE_MEM") == "1" {
+                        Text("The Direct3D 11 layer copies and clears memory with its own ARM64 code instead of the Windows C library's x86-64 routines, which run through the emulator (God of War: about 13 to 17 fps in its heaviest scenes). Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if the game crashes or the picture breaks.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Tolerant depth-equal test (Direct3D 11, experimental)", "env.MADEIRA_DEPTH_EQUAL_FUNC env.MADEIRA_DEPTH_EQUAL_BIAS env.MADEIRA_D3D11_SRC", note: "A game that draws depth first and then colours only the pixels whose depth is exactly equal can lose scattered pixels here, because the two passes differ in the last bits (God of War: white and blue dots on characters). Such draws pass when the depth is equal or nearer and get a small depth bias. Assumes reversed depth, as God of War uses. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if surfaces show through each other.", on: bcd.value("env.MADEIRA_DEPTH_EQUAL_FUNC") == "7") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_DEPTH_EQUAL_FUNC") == "7" }, set: { setBCDKey("env.MADEIRA_DEPTH_EQUAL_FUNC", $0 ? "7" : ""); setBCDKey("env.MADEIRA_DEPTH_EQUAL_BIAS", $0 ? "16" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } })) { settingTitle("Tolerant depth-equal test (Direct3D 11, experimental)") }
+                    Toggle("Tolerant depth-equal test (Direct3D 11, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DEPTH_EQUAL_FUNC") == "7" }, set: { setBCDKey("env.MADEIRA_DEPTH_EQUAL_FUNC", $0 ? "7" : ""); setBCDKey("env.MADEIRA_DEPTH_EQUAL_BIAS", $0 ? "16" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
+                    if bcd.value("env.MADEIRA_DEPTH_EQUAL_FUNC") == "7" {
+                        Text("A game that draws depth first and then colours only the pixels whose depth is exactly equal can lose scattered pixels here, because the two passes differ in the last bits (God of War: white and blue dots on characters). Such draws pass when the depth is equal or nearer and get a small depth bias. Assumes reversed depth, as God of War uses. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if surfaces show through each other.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge: opt-in, in d3d11-src.dll (tools/patch-dxmt-depth-equal-skinned.py)
                     if bcd.value("env.MADEIRA_DEPTH_EQUAL_FUNC") == "7" {
-                        settingRow("Tolerant depth-equal test on skinned models only (Direct3D 11, experimental)", "env.MADEIRA_DEPTH_EQUAL_SKINNED", note: "The tolerant test above is used only for models that are animated with bones (characters); everything else gets the game's exact test back. For God of War, where the tolerant test puts blocks of wrong colour around trees against the sky. Untested: if the dots on characters come back, the game does not draw its characters that way and this should be turned off.", on: bcd.value("env.MADEIRA_DEPTH_EQUAL_SKINNED") == "1") {
-                            Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_DEPTH_EQUAL_SKINNED") == "1" }, set: { setBCDKey("env.MADEIRA_DEPTH_EQUAL_SKINNED", $0 ? "1" : "") })) { settingTitle("Tolerant depth-equal test on skinned models only (Direct3D 11, experimental)") }
+                        Toggle("Tolerant depth-equal test on skinned models only (Direct3D 11, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DEPTH_EQUAL_SKINNED") == "1" }, set: { setBCDKey("env.MADEIRA_DEPTH_EQUAL_SKINNED", $0 ? "1" : "") }))
+                        if bcd.value("env.MADEIRA_DEPTH_EQUAL_SKINNED") == "1" {
+                            Text("The tolerant test above is used only for models that are animated with bones (characters); everything else gets the game's exact test back. For God of War, where the tolerant test puts blocks of wrong colour around trees against the sky. Untested: if the dots on characters come back, the game does not draw its characters that way and this should be turned off.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                        settingRow("Keep the exact depth test for models with (experimental)", "env.MADEIRA_DEPTH_EQUAL_STRICT", note: "The other way round: every model gets the tolerant test except those whose vertex data has the chosen element, which keep the game's exact test (wins over the skinned-only switch). For finding the element God of War's foliage uses, so that trees have no blocks and cloth has no dots; the [deq] lines in the log list the vertex formats the game draws with.", on: !bcd.value("env.MADEIRA_DEPTH_EQUAL_STRICT").isEmpty) {
-                            bcdPicker("Keep the exact depth test for models with (experimental)", "env.MADEIRA_DEPTH_EQUAL_STRICT", [("", "Off (default)"), ("TEXCOORD4", "TEXCOORD4"), ("TEXCOORD6", "TEXCOORD6"), ("TEXCOORD7", "TEXCOORD7"), ("TEXCOORD4,TEXCOORD6", "TEXCOORD4 or 6"), ("TEXCOORD4,TEXCOORD7", "TEXCOORD4 or 7"), ("TEXCOORD4,TEXCOORD6,TEXCOORD7", "TEXCOORD4, 6 or 7"), ("COLOR0", "COLOR0")])
+                        bcdPicker("Keep the exact depth test for models with (experimental)", "env.MADEIRA_DEPTH_EQUAL_STRICT", [("", "Off (default)"), ("TEXCOORD4", "TEXCOORD4"), ("TEXCOORD6", "TEXCOORD6"), ("TEXCOORD7", "TEXCOORD7"), ("TEXCOORD4,TEXCOORD6", "TEXCOORD4 or 6"), ("TEXCOORD4,TEXCOORD7", "TEXCOORD4 or 7"), ("TEXCOORD4,TEXCOORD6,TEXCOORD7", "TEXCOORD4, 6 or 7"), ("COLOR0", "COLOR0")])
+                        if !bcd.value("env.MADEIRA_DEPTH_EQUAL_STRICT").isEmpty {
+                            Text("The other way round: every model gets the tolerant test except those whose vertex data has the chosen element, which keep the game's exact test (wins over the skinned-only switch). For finding the element God of War's foliage uses, so that trees have no blocks and cloth has no dots; the [deq] lines in the log list the vertex formats the game draws with.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     // madeira-doge: opt-in, in d3d11-src.dll (tools/patch-dxmt-max-latency.py)
-                    settingRow("Frames queued ahead of the screen (Direct3D 11, experimental)", "env.MADEIRA_D3D11_MAX_LATENCY", note: "The game may run up to three frames ahead of the GPU; when the GPU is the limit, the picture is then that many frames behind the game and its sound (about 0.15 s at 18 fps). With 1 or 2 the game waits sooner, so the picture follows the sound and the controls more closely. A GPU-limited game keeps its frame rate; a CPU-limited one may lose some. Needs the d3d11.dll built from DXMT's source (env.MADEIRA_D3D11_SRC = 1); [max-latency] in the log says it is on. Go back to Default if the frame rate drops.", on: !bcd.value("env.MADEIRA_D3D11_MAX_LATENCY").isEmpty) {
-                        bcdPicker("Frames queued ahead of the screen (Direct3D 11, experimental)", "env.MADEIRA_D3D11_MAX_LATENCY", [("", "Default (up to 3)"), ("2", "2"), ("1", "1 (least delay)")])
+                    bcdPicker("Frames queued ahead of the screen (Direct3D 11, experimental)", "env.MADEIRA_D3D11_MAX_LATENCY", [("", "Default (up to 3)"), ("2", "2"), ("1", "1 (least delay)")])
+                    if !bcd.value("env.MADEIRA_D3D11_MAX_LATENCY").isEmpty {
+                        Text("The game may run up to three frames ahead of the GPU; when the GPU is the limit, the picture is then that many frames behind the game and its sound (about 0.15 s at 18 fps). With 1 or 2 the game waits sooner, so the picture follows the sound and the controls more closely. A GPU-limited game keeps its frame rate; a CPU-limited one may lose some. Needs the d3d11.dll built from DXMT's source (env.MADEIRA_D3D11_SRC = 1); [max-latency] in the log says it is on. Go back to Default if the frame rate drops.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge: MADEIRA_PATCH_RVA for an image without a pool copy (virtual_ios.c ios_patch_rva_nocopy)
-                    settingRow("God of War: keep running after a script memory error (experimental)", "env.MADEIRA_PATCH_RVA", note: "The game sometimes freezes for good in a fight: an enemy's script runs out of its small memory area, the game reports it and then stops itself on purpose (log: Lua out of memory for WAD ...). The game switches the script engine's own memory clean-up off and cleans up by hand each frame; when that falls behind, the area fills. With this on the clean-up stays on (so a full area is cleaned and the request retried) and the two stops are removed. Untested: that enemy may behave oddly, or the game may crash there instead of freezing. Only this version of GoW.exe is changed.", on: bcd.value("env.MADEIRA_PATCH_RVA").contains("5a623")) {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_PATCH_RVA").contains("5a623") }, set: { setBCDKey("env.MADEIRA_PATCH_RVA", $0 ? "5a6234:e8dfb0ffcc488bc3>e8dfb0ff90488bc3,63d626:b87000cc33c0488b>b870009033c0488b,5a6a70:488b4818c6415700488b1d>488b4818c6415701488b1d" : "") })) { settingTitle("God of War: keep running after a script memory error (experimental)") }
+                    Toggle("God of War: keep running after a script memory error (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PATCH_RVA").contains("5a623") }, set: { setBCDKey("env.MADEIRA_PATCH_RVA", $0 ? "5a6234:e8dfb0ffcc488bc3>e8dfb0ff90488bc3,63d626:b87000cc33c0488b>b870009033c0488b,5a6a70:488b4818c6415700488b1d>488b4818c6415701488b1d" : "") }))
+                    if bcd.value("env.MADEIRA_PATCH_RVA").contains("5a623") {
+                        Text("The game sometimes freezes for good in a fight: an enemy's script runs out of its small memory area, the game reports it and then stops itself on purpose (log: Lua out of memory for WAD ...). The game switches the script engine's own memory clean-up off and cleans up by hand each frame; when that falls behind, the area fills. With this on the clean-up stays on (so a full area is cleaned and the request retried) and the two stops are removed. Untested: that enemy may behave oddly, or the game may crash there instead of freezing. Only this version of GoW.exe is changed.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("God of War: ignore bad exposure readings (experimental)", "env.MADEIRA_GOW_EXPOSURE_FILTER env.MADEIRA_D3D11_SRC", note: "God of War (2018) measures the picture's brightness on the GPU and reads the result back; here some readings come back wrong and the picture goes dark, then bright. A wrong reading is replaced by the last good one. A workaround: the cause of the wrong readings is not known. For this game only. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC.", on: bcd.value("env.MADEIRA_GOW_EXPOSURE_FILTER") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_GOW_EXPOSURE_FILTER") == "1" }, set: { setBCDKey("env.MADEIRA_GOW_EXPOSURE_FILTER", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } })) { settingTitle("God of War: ignore bad exposure readings (experimental)") }
+                    Toggle("God of War: ignore bad exposure readings (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_GOW_EXPOSURE_FILTER") == "1" }, set: { setBCDKey("env.MADEIRA_GOW_EXPOSURE_FILTER", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
+                    if bcd.value("env.MADEIRA_GOW_EXPOSURE_FILTER") == "1" {
+                        Text("God of War (2018) measures the picture's brightness on the GPU and reads the result back; here some readings come back wrong and the picture goes dark, then bright. A wrong reading is replaced by the last good one. A workaround: the cause of the wrong readings is not known. For this game only. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.653 combase implicit MTA: opt-in (combase-optin.dll)
-                    settingRow("COM fix for Unreal Engine 5 loading threads (experimental)", "env.MADEIRA_COMBASE_MTA", note: "A game thread that never set up COM can still create COM objects, as on Windows, instead of getting an error. Unreal Engine 5 games create their audio device on such a loading thread and crashed on the error (from BCD: Meccha Chameleon, Hubert). Uses combase-optin.dll for this game only. Turn it off if the game hangs or loses sound.", on: bcd.value("env.MADEIRA_COMBASE_MTA") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_COMBASE_MTA") == "1" }, set: { setBCDKey("env.MADEIRA_COMBASE_MTA", $0 ? "1" : "") })) { settingTitle("COM fix for Unreal Engine 5 loading threads (experimental)") }
+                    Toggle("COM fix for Unreal Engine 5 loading threads (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_COMBASE_MTA") == "1" }, set: { setBCDKey("env.MADEIRA_COMBASE_MTA", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_COMBASE_MTA") == "1" {
+                        Text("A game thread that never set up COM can still create COM objects, as on Windows, instead of getting an error. Unreal Engine 5 games create their audio device on such a loading thread and crashed on the error (from BCD: Meccha Chameleon, Hubert). Uses combase-optin.dll for this game only. Turn it off if the game hangs or loses sound.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge pso-async (from BCD 0.1.634): opt-in, madeira-d3d12 only
-                    settingRow("Build new shaders in the background (Direct3D 12, experimental)", "pso-async", note: "A shader the game uses for the first time is compiled on two background threads instead of holding up the frame, so entering a new area or a cutscene stutters less (from BCD). Until it is ready, that object or effect is left out for a few frames. Turn it off if things pop in or flicker.", on: bcd.value("pso-async") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("pso-async") == "1" }, set: { setBCDKey("pso-async", $0 ? "1" : "") })) { settingTitle("Build new shaders in the background (Direct3D 12, experimental)") }
+                    Toggle("Build new shaders in the background (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("pso-async") == "1" }, set: { setBCDKey("pso-async", $0 ? "1" : "") }))
+                    if bcd.value("pso-async") == "1" {
+                        Text("A shader the game uses for the first time is compiled on two background threads instead of holding up the frame, so entering a new area or a cutscene stutters less (from BCD). Until it is ready, that object or effect is left out for a few frames. Turn it off if things pop in or flicker.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream #586: opt-in, madeira-d3d12 only
-                    settingRow("Run compute work side by side (Direct3D 12, experimental)", "cs-concurrent", note: "The GPU may overlap the game's compute passes between two sync points instead of running them one after another, which cut GPU time per frame by 15-27% in upstream Madeira's tests (Path of Exile 2). Not used with fence-chain 6-9. Turn it off if shadows, lighting or effects flicker or look wrong.", on: bcd.value("cs-concurrent") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("cs-concurrent") == "1" }, set: { setBCDKey("cs-concurrent", $0 ? "1" : "") })) { settingTitle("Run compute work side by side (Direct3D 12, experimental)") }
+                    Toggle("Run compute work side by side (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("cs-concurrent") == "1" }, set: { setBCDKey("cs-concurrent", $0 ? "1" : "") }))
+                    if bcd.value("cs-concurrent") == "1" {
+                        Text("The GPU may overlap the game's compute passes between two sync points instead of running them one after another, which cut GPU time per frame by 15-27% in upstream Madeira's tests (Path of Exile 2). Not used with fence-chain 6-9. Turn it off if shadows, lighting or effects flicker or look wrong.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream SirDank d5acd4e: opt-in here (upstream default on)
-                    settingRow("Report compressed texture sizes in whole blocks (Direct3D 12, experimental)", "bc-footprint-align", note: "The smallest mip levels of block-compressed textures are reported as 4x4 like real Direct3D 12, which Unreal Engine games check when they upload textures (from upstream Madeira's test build; fixed Satisfactory). Turn it off if textures look wrong.", on: bcd.value("bc-footprint-align") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("bc-footprint-align") == "1" }, set: { setBCDKey("bc-footprint-align", $0 ? "1" : "") })) { settingTitle("Report compressed texture sizes in whole blocks (Direct3D 12, experimental)") }
+                    Toggle("Report compressed texture sizes in whole blocks (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("bc-footprint-align") == "1" }, set: { setBCDKey("bc-footprint-align", $0 ? "1" : "") }))
+                    if bcd.value("bc-footprint-align") == "1" {
+                        Text("The smallest mip levels of block-compressed textures are reported as 4x4 like real Direct3D 12, which Unreal Engine games check when they upload textures (from upstream Madeira's test build; fixed Satisfactory). Turn it off if textures look wrong.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream SirDank 3cf97ae: opt-in (LibraryBCD.swift JITPoolAuto)
-                    settingRow("Bigger JIT memory after the game runs out (experimental)", "env.MADEIRA_JIT_POOL_AUTO", note: "When a session runs out of JIT memory ([jit-pool] EXHAUSTED in the log), Madeira adds pool-split = 1 and env.MADEIRA_X64_IMAGE_NOCOPY = 1 to this game's settings and asks you to reopen Madeira (from upstream Madeira's test build). Settings the game already has are left alone.", on: bcd.value("env.MADEIRA_JIT_POOL_AUTO") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_JIT_POOL_AUTO") == "1" }, set: { setBCDKey("env.MADEIRA_JIT_POOL_AUTO", $0 ? "1" : "") })) { settingTitle("Bigger JIT memory after the game runs out (experimental)") }
+                    Toggle("Bigger JIT memory after the game runs out (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_JIT_POOL_AUTO") == "1" }, set: { setBCDKey("env.MADEIRA_JIT_POOL_AUTO", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_JIT_POOL_AUTO") == "1" {
+                        Text("When a session runs out of JIT memory ([jit-pool] EXHAUSTED in the log), Madeira adds pool-split = 1 and env.MADEIRA_X64_IMAGE_NOCOPY = 1 to this game's settings and asks you to reopen Madeira (from upstream Madeira's test build). Settings the game already has are left alone.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge steamac 0006/0007: opt-in (tools/patch-winemetal-null-pso.py, tools/patch-d3d11src-null-pso.py)
-                    settingRow("Skip drawing with shaders that failed to build (experimental)", "env.MADEIRA_NULL_PSO_SKIP", note: "When Metal cannot build one of the game's shaders, the draws that needed it are left out instead of crashing the game or drawing with the wrong shader (from steamac). The D3D11 half needs \"env.MADEIRA_D3D11_SRC = 1\". Turn it off if parts of the picture go missing.", on: bcd.value("env.MADEIRA_NULL_PSO_SKIP") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_NULL_PSO_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_NULL_PSO_SKIP", $0 ? "1" : "") })) { settingTitle("Skip drawing with shaders that failed to build (experimental)") }
+                    Toggle("Skip drawing with shaders that failed to build (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_NULL_PSO_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_NULL_PSO_SKIP", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_NULL_PSO_SKIP") == "1" {
+                        Text("When Metal cannot build one of the game's shaders, the draws that needed it are left out instead of crashing the game or drawing with the wrong shader (from steamac). The D3D11 half needs \"env.MADEIRA_D3D11_SRC = 1\". Turn it off if parts of the picture go missing.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.724: opt-in (virtual_ios.c ios_pe_module_name_safe)
-                    settingRow("Read DLL names without crashing (experimental)", "env.MADEIRA_SAFE_MODULE_NAME", note: "When Madeira looks up the name of a loaded DLL (for its JIT pool copies and log lines), it reads it in a way that cannot fault, so a DLL that the game has just unloaded or is changing the protection of no longer crashes the game (from BCD; fixed a crash in Tomb Raider). Slightly slower DLL loading. Turn it off if anything changes for the worse.", on: bcd.value("env.MADEIRA_SAFE_MODULE_NAME") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_SAFE_MODULE_NAME") == "1" }, set: { setBCDKey("env.MADEIRA_SAFE_MODULE_NAME", $0 ? "1" : "") })) { settingTitle("Read DLL names without crashing (experimental)") }
+                    Toggle("Read DLL names without crashing (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SAFE_MODULE_NAME") == "1" }, set: { setBCDKey("env.MADEIRA_SAFE_MODULE_NAME", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_SAFE_MODULE_NAME") == "1" {
+                        Text("When Madeira looks up the name of a loaded DLL (for its JIT pool copies and log lines), it reads it in a way that cannot fault, so a DLL that the game has just unloaded or is changing the protection of no longer crashes the game (from BCD; fixed a crash in Tomb Raider). Slightly slower DLL loading. Turn it off if anything changes for the worse.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge upstream Madeira PR #658: opt-in (signal_arm64_ios.c signal_set_full_context)
-                    settingRow("Faster return into translated code after exceptions (experimental)", "env.MADEIRA_EMU_BOUNCE_FASTPATH", note: "When the game resumes x86 code after an exception handler or a changed thread context, Madeira returns straight to it instead of sending itself a signal first (from upstream Madeira PR #658, not merged there yet). Can lower CPU load in games that do this many times a second; no effect on others. Untested on this phone: turn it off if the game crashes or hangs.", on: bcd.value("env.MADEIRA_EMU_BOUNCE_FASTPATH") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_EMU_BOUNCE_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_EMU_BOUNCE_FASTPATH", $0 ? "1" : "") })) { settingTitle("Faster return into translated code after exceptions (experimental)") }
+                    Toggle("Faster return into translated code after exceptions (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_EMU_BOUNCE_FASTPATH") == "1" }, set: { setBCDKey("env.MADEIRA_EMU_BOUNCE_FASTPATH", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_EMU_BOUNCE_FASTPATH") == "1" {
+                        Text("When the game resumes x86 code after an exception handler or a changed thread context, Madeira returns straight to it instead of sending itself a signal first (from upstream Madeira PR #658, not merged there yet). Can lower CPU load in games that do this many times a second; no effect on others. Untested on this phone: turn it off if the game crashes or hangs.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge 2026-12-05: experiments for games that demand feature level 12_2 (madeira_d3d12.c mad_fl_ceiling, mad_ultimate_caps)
-                    settingRow("Claim DirectX 12 feature level 12_2 (Direct3D 12, experimental)", "d3d12-fl-12-2", note: "Tells the game this device has DirectX 12 feature level 12_2 (DirectX 12 Ultimate), so a game that refuses to start without it (FINAL FANTASY VII REBIRTH: \"DX12 is not supported on your system\") gets further. Nothing that level requires is added: mesh shaders, ray tracing, variable-rate shading and sampler feedback are not implemented, so the game may stop or draw wrongly later. A test to see how far it gets.", on: bcd.value("d3d12-fl-12-2") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("d3d12-fl-12-2") == "1" }, set: { setBCDKey("d3d12-fl-12-2", $0 ? "1" : "") })) { settingTitle("Claim DirectX 12 feature level 12_2 (Direct3D 12, experimental)") }
+                    Toggle("Claim DirectX 12 feature level 12_2 (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("d3d12-fl-12-2") == "1" }, set: { setBCDKey("d3d12-fl-12-2", $0 ? "1" : "") }))
+                    if bcd.value("d3d12-fl-12-2") == "1" {
+                        Text("Tells the game this device has DirectX 12 feature level 12_2 (DirectX 12 Ultimate), so a game that refuses to start without it (FINAL FANTASY VII REBIRTH: \"DX12 is not supported on your system\") gets further. Nothing that level requires is added: mesh shaders, ray tracing, variable-rate shading and sampler feedback are not implemented, so the game may stop or draw wrongly later. A test to see how far it gets.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Claim DirectX 12 Ultimate features (Direct3D 12, experimental)", "d3d12-ultimate-caps", note: "Also answers the game's questions about variable-rate shading, mesh shaders and sampler feedback with yes, although none of them is implemented. Only for a game that still refuses to start with the 12_2 switch above; expect it to stop or draw wrongly once it uses one of them.", on: bcd.value("d3d12-ultimate-caps") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("d3d12-ultimate-caps") == "1" }, set: { setBCDKey("d3d12-ultimate-caps", $0 ? "1" : "") })) { settingTitle("Claim DirectX 12 Ultimate features (Direct3D 12, experimental)") }
+                    Toggle("Claim DirectX 12 Ultimate features (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("d3d12-ultimate-caps") == "1" }, set: { setBCDKey("d3d12-ultimate-caps", $0 ? "1" : "") }))
+                    if bcd.value("d3d12-ultimate-caps") == "1" {
+                        Text("Also answers the game's questions about variable-rate shading, mesh shaders and sampler feedback with yes, although none of them is implemented. Only for a game that still refuses to start with the 12_2 switch above; expect it to stop or draw wrongly once it uses one of them.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.1000: opt-in (env_ios.c set_process_name)
-                    settingRow("Keep the app's own process name (experimental)", "env.MADEIRA_KEEP_PROGNAME", note: "Windows programs no longer rename the iOS process after themselves when they start (from BCD 0.1.1000). iOS keeps only a pointer to that name, and it can be left pointing at freed memory once a launcher or helper program has gone, which system code may then read. Might prevent rare crashes in games that start through a launcher or run helper programs; no effect on speed. Untested on this phone.", on: bcd.value("env.MADEIRA_KEEP_PROGNAME") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_KEEP_PROGNAME") == "1" }, set: { setBCDKey("env.MADEIRA_KEEP_PROGNAME", $0 ? "1" : "") })) { settingTitle("Keep the app's own process name (experimental)") }
+                    Toggle("Keep the app's own process name (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_KEEP_PROGNAME") == "1" }, set: { setBCDKey("env.MADEIRA_KEEP_PROGNAME", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_KEEP_PROGNAME") == "1" {
+                        Text("Windows programs no longer rename the iOS process after themselves when they start (from BCD 0.1.1000). iOS keeps only a pointer to that name, and it can be left pointing at freed memory once a launcher or helper program has gone, which system code may then read. Might prevent rare crashes in games that start through a launcher or run helper programs; no effect on speed. Untested on this phone.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge idea from upstream Madeira PR #656: opt-in (wineserver mach_ios.c send_thread_signal)
-                    settingRow("Cheaper thread wake-ups in the Wine server (experimental)", "env.MADEIRA_SRV_SIGPORT_CACHE", note: "The Wine server keeps the handle it uses to wake each game thread instead of looking it up and dropping it again on every wake-up, which saves two system calls each time (idea from upstream Madeira PR #656, not merged there yet). Can lower CPU load in games with many thread wake-ups. Untested on this phone: turn it off if the game hangs or threads stop responding.", on: bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_SIGPORT_CACHE", $0 ? "1" : "") })) { settingTitle("Cheaper thread wake-ups in the Wine server (experimental)") }
+                    Toggle("Cheaper thread wake-ups in the Wine server (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_SIGPORT_CACHE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_SRV_SIGPORT_CACHE") == "1" {
+                        Text("The Wine server keeps the handle it uses to wake each game thread instead of looking it up and dropping it again on every wake-up, which saves two system calls each time (idea from upstream Madeira PR #656, not merged there yet). Can lower CPU load in games with many thread wake-ups. Untested on this phone: turn it off if the game hangs or threads stop responding.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge NutsEmu 1748 patches (LGPL): per-game, in the game's own file
-                    settingRow("Threads keep their priority when they yield (NutsEmu, experimental)", "env.MADEIRA_YIELD_KEEP_PRIO", note: "A game thread that yields the CPU (Sleep(0), SwitchToThread) is not pushed to the lowest priority, so a main thread waiting for its workers is not stuck behind every busy thread (NutsEmu measured this on Elden Ring). Turn it off if the game gets slower or hotter.", on: bcd.value("env.MADEIRA_YIELD_KEEP_PRIO") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_YIELD_KEEP_PRIO") == "1" }, set: { setBCDKey("env.MADEIRA_YIELD_KEEP_PRIO", $0 ? "1" : "") })) { settingTitle("Threads keep their priority when they yield (NutsEmu, experimental)") }
+                    Toggle("Threads keep their priority when they yield (NutsEmu, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_YIELD_KEEP_PRIO") == "1" }, set: { setBCDKey("env.MADEIRA_YIELD_KEEP_PRIO", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_YIELD_KEEP_PRIO") == "1" {
+                        Text("A game thread that yields the CPU (Sleep(0), SwitchToThread) is not pushed to the lowest priority, so a main thread waiting for its workers is not stuck behind every busy thread (NutsEmu measured this on Elden Ring). Turn it off if the game gets slower or hotter.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Faster file opening and disk queries (NutsEmu, experimental)", "env.MADEIRA_SRV_REALPATH_CACHE env.MADEIRA_VOL_QUERY_CACHE", note: "Caches the real folder path of opened files and the drive answers of disk queries for a few seconds, instead of asking the file system on every open (NutsEmu measured this on games that stream many files). May shorten loading. Turn it off if the game cannot find or save files.", on: bcd.value("env.MADEIRA_SRV_REALPATH_CACHE") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_REALPATH_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_REALPATH_CACHE", $0 ? "1" : ""); setBCDKey("env.MADEIRA_VOL_QUERY_CACHE", $0 ? "1" : "") })) { settingTitle("Faster file opening and disk queries (NutsEmu, experimental)") }
+                    Toggle("Faster file opening and disk queries (NutsEmu, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_REALPATH_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_REALPATH_CACHE", $0 ? "1" : ""); setBCDKey("env.MADEIRA_VOL_QUERY_CACHE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_SRV_REALPATH_CACHE") == "1" {
+                        Text("Caches the real folder path of opened files and the drive answers of disk queries for a few seconds, instead of asking the file system on every open (NutsEmu measured this on games that stream many files). May shorten loading. Turn it off if the game cannot find or save files.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge exe-window-mb: per-game, in the game's own file (StikJITHelper)
-                    settingRow("Smaller executable window: 160 MB (more JIT pool, experimental)", "exe-window-mb", note: "With \"Room for a large game executable\" on (Settings), Madeira keeps 576 MB at 0x140000000 for the game's main executable. A game whose executable is under 160 MB (Sparking Zero: 150 MB) does not need most of it; this gives the rest to the JIT pool before it is placed, so the translated-code cache is larger and has to be rebuilt less often (fewer ~1 s stalls). Do not use it for a game whose main executable is bigger than 160 MB.", on: bcd.value("exe-window-mb") == "160") {
-                        Toggle(isOn: Binding(get: { bcd.value("exe-window-mb") == "160" }, set: { setBCDKey("exe-window-mb", $0 ? "160" : "") })) { settingTitle("Smaller executable window: 160 MB (more JIT pool, experimental)") }
+                    Toggle("Smaller executable window: 160 MB (more JIT pool, experimental)", isOn: Binding(get: { bcd.value("exe-window-mb") == "160" }, set: { setBCDKey("exe-window-mb", $0 ? "160" : "") }))
+                    if bcd.value("exe-window-mb") == "160" {
+                        Text("With \"Room for a large game executable\" on (Settings), Madeira keeps 576 MB at 0x140000000 for the game's main executable. A game whose executable is under 160 MB (Sparking Zero: 150 MB) does not need most of it; this gives the rest to the JIT pool before it is placed, so the translated-code cache is larger and has to be rebuilt less often (fewer ~1 s stalls). Do not use it for a game whose main executable is bigger than 160 MB.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge ml1298 oversize-reserve: per-game, in the game's own file (virtual_ios.c)
-                    settingRow("Large memory reservations (experimental)", "oversize-reserve", note: "A game that reserves 64 GB or more of address space at once (Digimon Story Time Stranger asks for 256 GB) gets the reserve with a real 16 GB part at its start, instead of a failure it does not check and crashes on. Turn it off for games that start without it.", on: bcd.value("oversize-reserve") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("oversize-reserve") == "1" }, set: { setBCDKey("oversize-reserve", $0 ? "1" : "") })) { settingTitle("Large memory reservations (experimental)") }
+                    Toggle("Large memory reservations (experimental)", isOn: Binding(get: { bcd.value("oversize-reserve") == "1" }, set: { setBCDKey("oversize-reserve", $0 ? "1" : "") }))
+                    if bcd.value("oversize-reserve") == "1" {
+                        Text("A game that reserves 64 GB or more of address space at once (Digimon Story Time Stranger asks for 256 GB) gets the reserve with a real 16 GB part at its start, instead of a failure it does not check and crashes on. Turn it off for games that start without it.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge MADEIRA_PAGEFILE_MB: per-game, in the game's own file (virtual_ios.c ios_fake_swap)
-                    settingRow("Report a 16 GB page file to this game (experimental)", "env.MADEIRA_PAGEFILE_MB", note: "iOS has no page file, so a game that insists on one sees a commit limit equal to physical memory and may refuse to start (Digimon Story Time Stranger: \"Insufficient memory or disk space\"). This adds 16 GB of page file to what GlobalMemoryStatusEx reports. Only what the game is told changes, not what it can use.", on: !bcd.value("env.MADEIRA_PAGEFILE_MB").isEmpty) {
-                        Toggle(isOn: Binding(get: { !bcd.value("env.MADEIRA_PAGEFILE_MB").isEmpty }, set: { setBCDKey("env.MADEIRA_PAGEFILE_MB", $0 ? "16384" : "") })) { settingTitle("Report a 16 GB page file to this game (experimental)") }
+                    Toggle("Report a 16 GB page file to this game (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_PAGEFILE_MB").isEmpty }, set: { setBCDKey("env.MADEIRA_PAGEFILE_MB", $0 ? "16384" : "") }))
+                    if !bcd.value("env.MADEIRA_PAGEFILE_MB").isEmpty {
+                        Text("iOS has no page file, so a game that insists on one sees a commit limit equal to physical memory and may refuse to start (Digimon Story Time Stranger: \"Insufficient memory or disk space\"). This adds 16 GB of page file to what GlobalMemoryStatusEx reports. Only what the game is told changes, not what it can use.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge swap-low-room-mb: per-game, in the game's own file
-                    settingRow("Move small allocations to disk when memory runs short (experimental)", "swap-low-room-mb", note: "While the game is within 512 MB of its memory limit or right after a sudden jump in its memory use (a loading screen), small allocations are file-backed as well, so a load burst is less likely to get the game closed. Needs Swap set. Loading may be a little slower while it is active.", on: !bcd.value("swap-low-room-mb").isEmpty) {
-                        Toggle(isOn: Binding(get: { !bcd.value("swap-low-room-mb").isEmpty }, set: { setBCDKey("swap-low-room-mb", $0 ? "512" : "") })) { settingTitle("Move small allocations to disk when memory runs short (experimental)") }
+                    Toggle("Move small allocations to disk when memory runs short (experimental)", isOn: Binding(get: { !bcd.value("swap-low-room-mb").isEmpty }, set: { setBCDKey("swap-low-room-mb", $0 ? "512" : "") }))
+                    if !bcd.value("swap-low-room-mb").isEmpty {
+                        Text("While the game is within 512 MB of its memory limit or right after a sudden jump in its memory use (a loading screen), small allocations are file-backed as well, so a load burst is less likely to get the game closed. Needs Swap set. Loading may be a little slower while it is active.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge 2026-11-22: per-game, in the game's own file (virtual_ios.c ios_swap_why, ios_swap_heat_level)
-                    settingRow("Move the emulator's own memory to disk (experimental)", "env.MADEIRA_SWAP_FEX env.MADEIRA_SWAP_FEX_MIN_KB", note: "The x86-64 emulator's working memory (blocks of 1 MB and up, never the translated code) is file-backed too. Needs Swap set. God of War: about 1.5 GB less memory in use, enough to stop it being closed at the limit, but with long pauses while loading unless the next toggle is on as well.", on: bcd.value("env.MADEIRA_SWAP_FEX") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_SWAP_FEX") == "1" }, set: { setBCDKey("env.MADEIRA_SWAP_FEX", $0 ? "1" : ""); setBCDKey("env.MADEIRA_SWAP_FEX_MIN_KB", $0 ? "1024" : "") })) { settingTitle("Move the emulator's own memory to disk (experimental)") }
+                    Toggle("Move the emulator's own memory to disk (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SWAP_FEX") == "1" }, set: { setBCDKey("env.MADEIRA_SWAP_FEX", $0 ? "1" : ""); setBCDKey("env.MADEIRA_SWAP_FEX_MIN_KB", $0 ? "1024" : "") }))
+                    if bcd.value("env.MADEIRA_SWAP_FEX") == "1" {
+                        Text("The x86-64 emulator's working memory (blocks of 1 MB and up, never the translated code) is file-backed too. Needs Swap set. God of War: about 1.5 GB less memory in use, enough to stop it being closed at the limit, but with long pauses while loading unless the next toggle is on as well.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("Keep often-read blocks in memory while there is room (experimental)", "env.MADEIRA_SWAP_HEAT env.MADEIRA_SWAP_HEAT_FP_MB", note: "Block sizes that keep being read back from the swap file stay in memory instead, as long as the game uses less than 5,200 MB; above that everything is file-backed again. Needs Swap set. Fewer pauses for more memory in use (God of War with the toggle above: 34 pauses in 44 minutes instead of 21 in 5, peak 5,650 MB). The 5,200 MB line suits an 8 GB iPhone; env.MADEIRA_SWAP_HEAT_FP_MB in the game's file moves it.", on: bcd.value("env.MADEIRA_SWAP_HEAT") == "2") {
-                        Toggle(isOn: Binding(get: { bcd.value("env.MADEIRA_SWAP_HEAT") == "2" }, set: { setBCDKey("env.MADEIRA_SWAP_HEAT", $0 ? "2" : ""); setBCDKey("env.MADEIRA_SWAP_HEAT_FP_MB", $0 ? "5200" : "") })) { settingTitle("Keep often-read blocks in memory while there is room (experimental)") }
+                    Toggle("Keep often-read blocks in memory while there is room (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SWAP_HEAT") == "2" }, set: { setBCDKey("env.MADEIRA_SWAP_HEAT", $0 ? "2" : ""); setBCDKey("env.MADEIRA_SWAP_HEAT_FP_MB", $0 ? "5200" : "") }))
+                    if bcd.value("env.MADEIRA_SWAP_HEAT") == "2" {
+                        Text("Block sizes that keep being read back from the swap file stay in memory instead, as long as the game uses less than 5,200 MB; above that everything is file-backed again. Needs Swap set. Fewer pauses for more memory in use (God of War with the toggle above: 34 pauses in 44 minutes instead of 21 in 5, peak 5,650 MB). The 5,200 MB line suits an 8 GB iPhone; env.MADEIRA_SWAP_HEAT_FP_MB in the game's file moves it.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge pool-spare-guard: per-game, in the game's own file
-                    settingRow("Use the memory pool when spare memory allows (experimental)", "pool-spare-guard", note: "The swap tier takes RAM-speed memory from the memory pool (Settings, mempool-mb) whenever the phone has spare memory, counting memory iOS can reclaim, instead of only when 1 GB is completely free (as Playport's donor memory does). Needs Swap and Memory pool set. Turn it off if the game or other apps get closed more often.", on: bcd.value("pool-spare-guard") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("pool-spare-guard") == "1" }, set: { setBCDKey("pool-spare-guard", $0 ? "1" : "") })) { settingTitle("Use the memory pool when spare memory allows (experimental)") }
+                    Toggle("Use the memory pool when spare memory allows (experimental)", isOn: Binding(get: { bcd.value("pool-spare-guard") == "1" }, set: { setBCDKey("pool-spare-guard", $0 ? "1" : "") }))
+                    if bcd.value("pool-spare-guard") == "1" {
+                        Text("The swap tier takes RAM-speed memory from the memory pool (Settings, mempool-mb) whenever the phone has spare memory, counting memory iOS can reclaim, instead of only when 1 GB is completely free (as Playport's donor memory does). Needs Swap and Memory pool set. Turn it off if the game or other apps get closed more often.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge mempool-no-window: per-game, in the game's own file
-                    settingRow("Keep the memory pool out of the game's address range (experimental)", "mempool-no-window", note: "The memory pool normally keeps 512 MB windows mapped for every region, in the range where the game's memory goes; a game that reserves several GB at once (God of War) then runs out of addresses and crashes a few seconds in. On: no standing windows. Needs Swap and Memory pool set.", on: bcd.value("mempool-no-window") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("mempool-no-window") == "1" }, set: { setBCDKey("mempool-no-window", $0 ? "1" : "") })) { settingTitle("Keep the memory pool out of the game's address range (experimental)") }
+                    Toggle("Keep the memory pool out of the game's address range (experimental)", isOn: Binding(get: { bcd.value("mempool-no-window") == "1" }, set: { setBCDKey("mempool-no-window", $0 ? "1" : "") }))
+                    if bcd.value("mempool-no-window") == "1" {
+                        Text("The memory pool normally keeps 512 MB windows mapped for every region, in the range where the game's memory goes; a game that reserves several GB at once (God of War) then runs out of addresses and crashes a few seconds in. On: no standing windows. Needs Swap and Memory pool set.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge present-dup-skip / perf-pass-split: per-game, in the game's own file
-                    settingRow("Show only new frames (FPS = the game's own)", "present-dup-skip", note: "A present that repeats the last frame (no new drawing) is dropped, so the FPS counter shows the frames the game actually rendered. For games whose own presenter repeats frames at every refresh (Ninja's Dawn).", on: bcd.value("present-dup-skip") == "1") {
-                        Toggle(isOn: Binding(get: { bcd.value("present-dup-skip") == "1" }, set: { setBCDKey("present-dup-skip", $0 ? "1" : "") })) { settingTitle("Show only new frames (FPS = the game's own)") }
+                    Toggle("Show only new frames (FPS = the game's own)", isOn: Binding(get: { bcd.value("present-dup-skip") == "1" }, set: { setBCDKey("present-dup-skip", $0 ? "1" : "") }))
+                    if bcd.value("present-dup-skip") == "1" {
+                        Text("A present that repeats the last frame (no new drawing) is dropped, so the FPS counter shows the frames the game actually rendered. For games whose own presenter repeats frames at every refresh (Ninja's Dawn).")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    settingRow("GPU time per pass in the log (diagnostic)", "perf-pass-split", note: "Every 120th frame runs each render pass on its own, and the log lists the passes that take the most GPU time. That one frame is slower; turn it off for normal play.", on: !bcd.value("perf-pass-split").isEmpty && bcd.value("perf-pass-split") != "0") {
-                        Toggle(isOn: Binding(get: { !bcd.value("perf-pass-split").isEmpty && bcd.value("perf-pass-split") != "0" }, set: { setBCDKey("perf-pass-split", $0 ? "120" : "") })) { settingTitle("GPU time per pass in the log (diagnostic)") }
+                    Toggle("GPU time per pass in the log (diagnostic)", isOn: Binding(get: { !bcd.value("perf-pass-split").isEmpty && bcd.value("perf-pass-split") != "0" }, set: { setBCDKey("perf-pass-split", $0 ? "120" : "") }))
+                    if !bcd.value("perf-pass-split").isEmpty && bcd.value("perf-pass-split") != "0" {
+                        Text("Every 120th frame runs each render pass on its own, and the log lists the passes that take the most GPU time. That one frame is slower; turn it off for normal play.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-bcd: the D3D12 runtime's per-game switches, as the madeira-bcd
                     // home screen offers them (GameProfiles.swift choices).
-                    settingRow("Tessellation detail (D3D12)", "dxil-tess-max-factor") {
-                        bcdPicker("Tessellation detail (D3D12)", "dxil-tess-max-factor", GameProfile.tessChoices)
-                    }
-                    settingRow("D3D12 command encoding", "async-submit") {
-                        bcdPicker("D3D12 command encoding", "async-submit", GameProfile.submitChoices)
-                    }
-                    settingRow("GPU sync (D3D12)", "fence-chain") {
-                        bcdPicker("GPU sync (D3D12)", "fence-chain", GameProfile.gpuSyncChoices)
-                    }
-                } header: { if settingSectionShown(0) { Text("Display") } } footer: { if !searching {
+                    bcdPicker("Tessellation detail (D3D12)", "dxil-tess-max-factor", GameProfile.tessChoices)
+                    bcdPicker("D3D12 command encoding", "async-submit", GameProfile.submitChoices)
+                    bcdPicker("GPU sync (D3D12)", "fence-chain", GameProfile.gpuSyncChoices)
+                } header: { Text("Display") } footer: {
                     Text("MetalFX upscaling renders at the resolution above and scales the picture up with Apple's MetalFX spatial scaler before it reaches the screen (Direct3D 11 and 12 programs). Use it with a small resolution for frame rate. Tessellation detail caps the D3D12 runtime's tessellation factor; command encoding on a worker thread takes it off the game's thread; GPU sync \"Barriers only\" lets GPU passes overlap where the game's barriers allow.")
-                } }
-                if !searching {
+                }
                 // ml1163: how the program starts. Not for the Desktop entry, nor for a Steam
                 // game started through Madeira Dock, whose desktop and command are Dock's:
                 // there these choices would do nothing.
@@ -3938,39 +3900,27 @@ struct LibraryDetail: View {
                         Text("Passed to the program on every start; the line above is the command that runs. The flags add or remove themselves; the renderer flags exclude each other, as do -windowed and -fullscreen.")
                     }
                 }
-                }
                 Section {
-                    settingRow("Reduced-precision x87", "") {
-                        Toggle(isOn: $entry.reducedX87) { settingTitle("Reduced-precision x87") }
-                    }
+                    Toggle("Reduced-precision x87", isOn: $entry.reducedX87)
                     // Exported for this game only when chosen (applyEnvironment).
                     // madeira-bcd: AVX, NVIDIA and Wine's C++ runtime are LibraryPrefs, which
                     // BCDLaunch exports (and the madeira-bcd home screen edits).
-                    if settingHit("AVX and AVX2", "avx avx2") {
                     Toggle("AVX and AVX2", isOn: Binding(get: { bcd.avx }, set: { on in
                         bcd.avx = on; LibraryPrefs.setAVX(on, for: entry.windowsPath)
                     }))
-                    }
                     // Exported for this game only when chosen (applyEnvironment).
-                    if settingHit("CPU cores reported", "cpu") {
                     Picker("CPU cores reported", selection: Binding(get: { entry.cpuCount ?? 0 }, set: { entry.cpuCount = $0 == 0 ? nil : $0 })) {
                         Text("Automatic").tag(0)
                         ForEach([1, 2, 4, 6], id: \.self) { Text("\($0)").tag($0) }
                     }
-                    }
-                    if settingHit("D3D9 anisotropic filtering", "anisotropy") {
                     Picker("D3D9 anisotropic filtering", selection: Binding(get: { entry.anisotropyLimit ?? 0 }, set: { entry.anisotropyLimit = $0 == 0 ? nil : $0 })) {
                         Text("Application default").tag(0)
                         ForEach([1, 2, 4, 8], id: \.self) { Text("Up to \($0)×").tag($0) }
                     }
-                    }
-                    if settingHit("Report an NVIDIA GPU", "nvidia") {
                     Toggle("Report an NVIDIA GPU", isOn: Binding(get: { bcd.nvidia }, set: { on in
                         bcd.nvidia = on; LibraryPrefs.setNvidia(on, for: entry.windowsPath)
                     }))
-                    }
                     // madeira-doge 2026-11-23: opt-in (tools/build-dxmt-nvngx.sh, tools/patch-nvapi-dlss.py)
-                    if settingHit("DLSS on MetalFX (experimental)", "env.MADEIRA_DLSS") {
                     Toggle("DLSS on MetalFX (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DLSS") == "1" }, set: { on in
                         if on { bcd.nvidia = true; LibraryPrefs.setNvidia(true, for: entry.windowsPath) }
                         setBCDKey("env.MADEIRA_DLSS", on ? "1" : "")
@@ -3979,29 +3929,21 @@ struct LibraryDetail: View {
                         Text("A game with DLSS Super Resolution can choose it in its own settings; Apple's MetalFX temporal upscaler then builds the picture from a lower-resolution one, using the game's depth and motion. Turns on \"Report an NVIDIA GPU\" (the game has to see an NVIDIA card). Costs GPU time and memory, and not every game accepts it; turn it off if the game stops or the picture breaks.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    }
-                    if settingHit("Older NVIDIA card (Direct3D 9)", "nvidia") {
                     Toggle("Older NVIDIA card (Direct3D 9)", isOn: Binding(get: { bcd.olderNvidia }, set: { on in
                         bcd.olderNvidia = on; LibraryPrefs.setOlderNvidia(on, for: entry.windowsPath)
                     }))
-                    }
-                    if settingHit("Wine's C++ runtime", "vcrt msvcp") {
                     Toggle("Wine's C++ runtime", isOn: Binding(get: { bcd.wineVCRT }, set: { on in
                         bcd.wineVCRT = on; LibraryPrefs.setWineVCRT(on, for: entry.windowsPath)
                     }))
-                    }
                     // upstream #461: MADEIRA_REAL_SUSPEND for this game (BCDLaunch.realSuspend).
-                    if settingHit("Pause threads fully", "MADEIRA_REAL_SUSPEND") {
                     Picker("Pause threads fully", selection: Binding(get: { bcd.realSuspend.map { $0 ? 1 : 2 } ?? 0 },
                                                                      set: { v in bcd.realSuspend = v == 0 ? nil : v == 1; LibraryPrefs.setRealSuspend(bcd.realSuspend, for: entry.windowsPath) })) {
                         Text(bcd.unityIL2CPP ? "Automatic (on: Unity IL2CPP)" : "Automatic").tag(0)
                         Text("On").tag(1)
                         Text("Off").tag(2)
                     }
-                    }
                     // Fastsync-only switches: shown for every game, usable only while
                     // Settings › Sync engine is Fastsync.
-                    if settingHit("Fast synchronization, Fast semaphore waits (experimental)", "fastsync") {
                     Group {
                         Toggle("Fast synchronization", isOn: Binding(get: { entry.fastSync ?? true }, set: { entry.fastSync = $0 }))
                         Toggle("Fast semaphore waits (experimental)",
@@ -4012,26 +3954,17 @@ struct LibraryDetail: View {
                         Text("Fast synchronization and fast semaphore waits are Fastsync options. Choose Fastsync in Settings › Memory & sync to use them.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    }
-                } header: { if settingSectionShown(1) { Text("Compatibility & performance") } } footer: { if !searching {
+                } header: { Text("Compatibility & performance") } footer: {
                     Text("Reduced-precision x87 can make older games faster at some cost in accuracy; it is off by default. Turn on AVX and AVX2 (off by default, 64-bit games) when a game built for AVX processors quits at start with an illegal instruction (c000001d); FEX then emulates AVX, which is slower. Report an NVIDIA GPU is for games that stop with \"no graphics card\" or \"failed to get GPU driver info\". Wine's C++ runtime replaces Microsoft's concrt140/msvcp140_* for a game that crashes right after loading them. With Fastsync, fast synchronization (on by default) handles events without a server round trip, and fast semaphore waits (off by default) does the same for semaphores. Settings apply to the next launch; a precision change may still require restarting Madeira.")
-                } }
-                Section {
-                    settingRow("Performance overlay", "") {
-                        Toggle(isOn: $entry.performance) { settingTitle("Performance overlay") }
-                    }
-                    settingRow("Live logs", "") {
-                        Toggle(isOn: $entry.liveLogs) { settingTitle("Live logs") }
-                    }
-                    settingRow("Touch controls", "") {
-                        Toggle(isOn: $entry.touchControls) { settingTitle("Touch controls") }
-                    }
+                }
+                Section("On screen") {
+                    Toggle("Performance overlay", isOn: $entry.performance)
+                    Toggle("Live logs", isOn: $entry.liveLogs)
+                    Toggle("Touch controls", isOn: $entry.touchControls)
                     // madeira-bcd (ml2100): player 1 as XInput or as a HID controller (a
                     // DualSense to Sony's PC ports), env.MADEIRA_PAD_MODE in the game's file.
-                    settingRow("Controller API", "env.MADEIRA_PAD_MODE") {
-                        bcdPicker("Controller API", GamepadInput.padModeKey, GameProfile.padModeChoices)
-                    }
-                    if GamepadInput.keyboardMouseAvailable && settingHit("Controller mode, Controller binds, keyboard and mouse", "controller") {
+                    bcdPicker("Controller API", GamepadInput.padModeKey, GameProfile.padModeChoices)
+                    if GamepadInput.keyboardMouseAvailable {
                         ControllerModeChoice(mode: $entry.controllerMode)
                         if entry.controllerMode == "keys" {
                             NavigationLink("Controller binds") {
@@ -4044,26 +3977,19 @@ struct LibraryDetail: View {
                             }
                         }
                     }
-                    if settingHit("Control opacity", "controls") {
                     LabeledContent("Control opacity") {
                         Slider(value: Binding(get: { entry.controlOpacity ?? 0.7 }, set: { entry.controlOpacity = $0 }), in: 0.15...1)
                     }
-                    }
-                    if settingHit("Control size", "controls") {
                     LabeledContent("Control size") {
                         Slider(value: Binding(get: { entry.controlSize ?? 1 }, set: { entry.controlSize = $0 }), in: 0.5...2)
                     }
-                    }
-                    if !searching {
                     Text("Arrange buttons and choose XInput, mouse, or keyboard actions from the in-game menu.").font(.caption).foregroundStyle(.secondary)
                     Text("Controller API: XInput shows every controller as an Xbox pad, which almost every game understands. DirectInput / HID shows player 1 as what it is: a DualSense to Sony's PC ports, a HID gamepad to DirectInput games; it is then not an XInput pad. Applies to the next start; the in-game menu changes it too.").font(.caption).foregroundStyle(.secondary)
                     if GamepadInput.keyboardMouseAvailable {
                         Text("XInput and DirectInput: for games older than XInput, which read the pad through DirectInput. The same pad is offered through both APIs, so a game that reads both may list two controllers. Applies to the next launch.").font(.caption).foregroundStyle(.secondary)
                         Text("Keyboard and mouse: for games without controller support. The controller presses keys and moves the mouse (left stick WASD, right stick mouse, triggers click, D-pad arrows, Start Esc, Select Tab) and the game sees no controller. Change what each button does under Controller binds, here or in the in-game menu.").font(.caption).foregroundStyle(.secondary)
                     }
-                    }
-                } header: { if settingSectionShown(2) { Text("On screen") } }
-                if !searching {
+                }
                 // A link that starts this game from a Home Screen icon (SavesAndShortcuts.swift).
                 if entry.desktop != true {
                     Section {
@@ -4099,27 +4025,7 @@ struct LibraryDetail: View {
                     if model.entries.contains(where: { $0.id == entry.id }) { GameMoveSection(entry: $entry) }
                     Section { Button("Remove from library", role: .destructive) { remove = true } }
                 }
-                }
-                if searching && !(0..<Self.settingIndex.count).contains(where: { settingSectionShown($0) }) {
-                    Section { Text("No matching settings").foregroundStyle(.secondary) }
-                }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
-            }
-            // madeira-doge: the search field stays above the scrolling settings.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search settings", text: $settingSearch)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
-                    if !settingSearch.isEmpty {
-                        Button { settingSearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                            .buttonStyle(.plain).accessibilityLabel("Clear search")
-                    }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11))
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(.bar)
             }
             .navigationTitle("Game details").navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.regularMaterial, for: .navigationBar)
