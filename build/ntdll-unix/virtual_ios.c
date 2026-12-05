@@ -31730,10 +31730,35 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
                  * described the EMPTY range [ios_spill_cap, 0) and every steer failed with
                  * *ret = 0x0. The upper bound has to be a real address: use the host VA
                  * ceiling, which is_beyond_limit treats as EXCLUSIVE. */
-                NTSTATUS sst = allocate_virtual_memory( ret, size_ptr, type, protect,
-                                                        ios_steer_slot,
-                                                        (ULONG_PTR)host_addr_space_limit,
-                                                        0, 0 );
+                /* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 752, log 21:51): the steer
+                 * slot is the emulator's own 16 GB band. The game reserves 48 x 512 MB (1% used) and 24
+                 * of them (12 GB) were steered here; the emulator then had under 4 GB for 113 threads,
+                 * "[callret] RESERVE FAILED: 0x1002000 bytes in band" stopped a new thread from
+                 * starting and the game waited for it (0 fps, then its own hang report). Only
+                 * MADEIRA_STEER_FEX_MAX_MB (default 8192) of the band is given to steered reserves;
+                 * the rest go to the second slot or the normal path. 0: no limit, as before. */
+                static ULONG64 steer_fex_bytes;
+                static long long steer_fex_max = -1;
+                static unsigned steer_fex_logs;
+                int steer_fex_ok;
+                NTSTATUS sst;
+
+                if (steer_fex_max < 0)
+                {
+                    const char *sfe = getenv( "MADEIRA_STEER_FEX_MAX_MB" );
+                    steer_fex_max = sfe ? atoll( sfe ) : 8192;
+                    if (steer_fex_max < 0) steer_fex_max = 0;
+                }
+                steer_fex_ok = !steer_fex_max || steer_fex_bytes + want <= ((ULONG64)steer_fex_max << 20);
+                if (!steer_fex_ok && steer_fex_logs++ < 4)
+                    dprintf( 2, "[steer] madeira-doge: %llu MB of the emulator's band already hold steered reserves"
+                                " (limit %lld MB, MADEIRA_STEER_FEX_MAX_MB); 0x%lx bytes go to the second slot or the normal path\n",
+                             (unsigned long long)(steer_fex_bytes >> 20), steer_fex_max, (unsigned long)want );
+                sst = steer_fex_ok ? allocate_virtual_memory( ret, size_ptr, type, protect,
+                                                              ios_steer_slot,
+                                                              (ULONG_PTR)host_addr_space_limit,
+                                                              0, 0 )
+                                   : STATUS_NO_MEMORY;
                 /* ml171: 16GB is not enough. Surviving longer spawns more threads, so
                  * the reserve count went 27 -> 55 (28160MB) and BOTH the steer slot and
                  * furniture reported va-scan FAILED maxgap=0 before the NULL deref.
@@ -31753,9 +31778,10 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
                 if (sst && ios_steer_reclaim_dead())
                 {
                     *ret = saved; *size_ptr = want;
-                    sst = allocate_virtual_memory( ret, size_ptr, type, protect,
-                                                   ios_steer_slot,
-                                                   (ULONG_PTR)host_addr_space_limit, 0, 0 );
+                    sst = steer_fex_ok ? allocate_virtual_memory( ret, size_ptr, type, protect,
+                                                                  ios_steer_slot,
+                                                                  (ULONG_PTR)host_addr_space_limit, 0, 0 )
+                                       : STATUS_NO_MEMORY;
                     if (sst)
                     {
                         *ret = saved; *size_ptr = want;
@@ -31763,6 +31789,7 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
                                                        0x7400000000ULL, ios_spill_cap, 0, 0 );
                     }
                 }
+                if (!sst && (ULONG_PTR)*ret >= ios_steer_slot) steer_fex_bytes += want;   /* madeira-doge: see steer_fex_max */
                 if (!sst && ios_steer_n < IOS_STEER_MAX)
                 {
                     ios_steer[ios_steer_n].base = (uint64_t)(uintptr_t)*ret;
