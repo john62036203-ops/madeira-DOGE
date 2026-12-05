@@ -686,7 +686,9 @@ enum MadeiraDock {
     /// switch for "friends UI off"; env.MADEIRA_DOCK_FRIENDSUI = 1 passes "-friendsui"
     /// again. env.MADEIRA_DOCK_PRESENCE = 0 passes nothing.
     static var hostArguments: String {
-        let presence = MadeiraConfig.get("env.MADEIRA_DOCK_PRESENCE")?.trimmingCharacters(in: .whitespaces)
+        // madeira-doge: a game's own "Friends see you as" (Game details) wins over the Settings choice.
+        let chosen = MadeiraConfig.gameValue("env.MADEIRA_DOCK_PRESENCE") ?? MadeiraConfig.get("env.MADEIRA_DOCK_PRESENCE")
+        let presence = chosen?.trimmingCharacters(in: .whitespaces)
         // "-language english": the client's own dialogs (a failed shortcut start, say) in a
         // language the prefix can draw and the log can show; the prefix has no CJK font.
         // env.MADEIRA_DOCK_LANGUAGE = <steam language> (or "" for the account's) changes it.
