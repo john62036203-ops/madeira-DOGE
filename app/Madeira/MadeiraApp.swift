@@ -17,6 +17,10 @@ struct MadeiraApp: App {
         // A sign-in an installer left goes into the Keychain before anything else runs
         // (SigningRefresh.swift, upstream #264).
         SigningAccountStore.takeIn()
+        // madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH): the call the port of
+        // ProfileUnification never had. Steam Cloud put the saves under users\mythic while the
+        // game read users\mobile. Once per prefix, before Wine starts (SteamCloud.swift).
+        ProfileUnification.run()
     }
 
     var body: some Scene {
