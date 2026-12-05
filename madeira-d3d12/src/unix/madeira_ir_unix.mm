@@ -81,7 +81,11 @@
     X(IRShaderReflectionCopyHullInfo) \
     X(IRShaderReflectionReleaseHullInfo) \
     X(IRShaderReflectionCopyDomainInfo) \
-    X(IRShaderReflectionReleaseDomainInfo)
+    X(IRShaderReflectionReleaseDomainInfo) \
+    X(IRShaderReflectionCopyMeshInfo) \
+    X(IRShaderReflectionReleaseMeshInfo) \
+    X(IRShaderReflectionCopyAmplificationInfo) \
+    X(IRShaderReflectionReleaseAmplificationInfo)
 
 struct IRFns {
     void *handle;
@@ -196,6 +200,8 @@ static IRShaderVisibility map_visibility(uint32_t v) {
     case MADEIRA_IR_VIS_DOMAIN:   return IRShaderVisibilityDomain;
     case MADEIRA_IR_VIS_GEOMETRY: return IRShaderVisibilityGeometry;
     case MADEIRA_IR_VIS_PIXEL:    return IRShaderVisibilityPixel;
+    case MADEIRA_IR_VIS_AMPLIFICATION: return IRShaderVisibilityAmplification;   /* madeira-doge: mesh-shader pipelines */
+    case MADEIRA_IR_VIS_MESH:     return IRShaderVisibilityMesh;
     default:                      return IRShaderVisibilityAll;
     }
 }
@@ -1949,6 +1955,38 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
                 ds[2] = dsi.info_1_0.input_control_point_size;
                 ds[3] = dsi.info_1_0.patch_constants_size;
                 g_ir.IRShaderReflectionReleaseDomainInfo(&dsi);
+            }
+        }
+        /* madeira-doge: a native mesh-shader pipeline (D3D12 AS/MS -> Metal
+         * object/mesh functions, no emulation). The pipeline needs the payload
+         * size and every DispatchMesh the two numthreads; they travel in fields
+         * no other stage of a non-emulated conversion fills (madeira_ir_abi.h),
+         * so the cache entry keeps its layout. */
+        if (stage == IRShaderStageMesh &&
+            g_ir.IRShaderReflectionCopyMeshInfo && g_ir.IRShaderReflectionReleaseMeshInfo) {
+            IRVersionedMSInfo msi;
+            memset(&msi, 0, sizeof msi);
+            if (g_ir.IRShaderReflectionCopyMeshInfo(refl, IRReflectionVersion_1_0, &msi)) {
+                tg[0] = msi.info_1_0.num_threads[0];
+                tg[1] = msi.info_1_0.num_threads[1];
+                tg[2] = msi.info_1_0.num_threads[2];
+                vs_out_size = msi.info_1_0.max_vertex_output_count;
+                gs_max = msi.info_1_0.max_primitive_output_count;
+                gs_payload = msi.info_1_0.max_payload_size_in_bytes;
+                gs_pt = (uint32_t)msi.info_1_0.primitive_topology;
+                g_ir.IRShaderReflectionReleaseMeshInfo(&msi);
+            }
+        }
+        if (stage == IRShaderStageAmplification &&
+            g_ir.IRShaderReflectionCopyAmplificationInfo && g_ir.IRShaderReflectionReleaseAmplificationInfo) {
+            IRVersionedASInfo asi;
+            memset(&asi, 0, sizeof asi);
+            if (g_ir.IRShaderReflectionCopyAmplificationInfo(refl, IRReflectionVersion_1_0, &asi)) {
+                tg[0] = asi.info_1_0.num_threads[0];
+                tg[1] = asi.info_1_0.num_threads[1];
+                tg[2] = asi.info_1_0.num_threads[2];
+                gs_payload = asi.info_1_0.max_payload_size_in_bytes;
+                g_ir.IRShaderReflectionReleaseAmplificationInfo(&asi);
             }
         }
     }

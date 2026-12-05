@@ -45,6 +45,11 @@ enum madeira_ir_visibility {
     MADEIRA_IR_VIS_DOMAIN   = 3,
     MADEIRA_IR_VIS_GEOMETRY = 4,
     MADEIRA_IR_VIS_PIXEL    = 5,
+    /* madeira-doge: mesh-shader pipelines (D3D12_SHADER_VISIBILITY_AMPLIFICATION /
+     * _MESH). The runtime sends them only with madeira.cfg d3d12-mesh-shaders
+     * on; before, both were sent as MADEIRA_IR_VIS_ALL. */
+    MADEIRA_IR_VIS_AMPLIFICATION = 6,
+    MADEIRA_IR_VIS_MESH          = 7,
 };
 
 enum madeira_ir_os { MADEIRA_IR_OS_IOS = 0, MADEIRA_IR_OS_MACOS = 1 };
@@ -198,7 +203,8 @@ struct madeira_ir_convert_args {
     uint64_t samplers;          /* in: const struct madeira_ir_static_sampler *, may be 0 */
     uint32_t num_samplers;      /* in */
     uint32_t reserved2;
-    uint32_t ret_tg_size[3];    /* out: compute threadgroup size from reflection */
+    uint32_t ret_tg_size[3];    /* out: compute threadgroup size from reflection; a mesh or
+                                 * amplification stage reports its numthreads here (see below) */
     uint32_t reserved3;
     char ret_note[128];         /* out: a diagnostic sentence from the service, may be empty */
     /* ml882: where the converter placed each top-level resource in the
@@ -223,6 +229,19 @@ struct madeira_ir_convert_args {
     uint32_t ret_gs_max_prims;  /* out: geometry stage: max input primitives per mesh threadgroup */
     uint32_t ret_gs_payload;    /* out: geometry stage: payload bytes */
     uint32_t ret_gs_passthrough;/* out: geometry stage: the converter calls it a passthrough */
+    /* madeira-doge: NATIVE MESH SHADERS (ret_stage IRShaderStageMesh = 5 /
+     * IRShaderStageAmplification = 6, converted WITHOUT gs_emulation). Their
+     * reflection (IRShaderReflectionCopyMeshInfo / CopyAmplificationInfo) comes
+     * back in the fields above, which no other stage of such a conversion
+     * fills, so neither shader cache changes its layout:
+     *   ret_tg_size[3]      numthreads (both stages): the threads per mesh /
+     *                       object threadgroup every DispatchMesh draws with
+     *   ret_gs_payload      max_payload_size_in_bytes (both stages)
+     *   ret_vs_output_size  mesh: max_vertex_output_count
+     *   ret_gs_max_prims    mesh: max_primitive_output_count
+     *   ret_gs_passthrough  mesh: IRMeshShaderPrimitiveTopology (0 point, 1 line,
+     *                       2 triangle, 3 undefined)
+     * All zero: the converter in use has no mesh reflection entry points. */
     /* ml1008: the DXBC/SM5.x backend. RDR2 feeds D3D12 shader-model-5.1 DXBC,
      * which Apple's converter refuses outright (IRErrorCodeUnrecognizedDXILHeader,
      * code 14, on all 189 of its shaders). Those go to our in-tree compiler

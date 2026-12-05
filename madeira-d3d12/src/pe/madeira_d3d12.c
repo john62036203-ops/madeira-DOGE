@@ -1244,6 +1244,14 @@ struct mad_pso {
     struct madeira_ir_air_range *ps_air;
     struct mad_tess *tess;                          /* ml1083: hull/domain as an object/mesh pipeline, NULL if not built */
     struct mad_tess *tess_strip;                    /* ml1147b: a DXBC geometry pipeline's STRIP-topology variant */
+    /* madeira-doge: a NATIVE mesh-shader pipeline (D3D12 MS + optional AS, see mad_mesh_convert): 1 = mesh only,
+     * 2 = amplification + mesh. vs_fn / vs_lib / vs_name hold the MESH function, so every log, skip list and fault
+     * report that names a pipeline's "vertex stage" names the mesh shader; as_* is the amplification shader (Metal's
+     * object function). Only DispatchMesh draws with it; it has no plain, lazy or stride-variant pipeline. */
+    int ms_native;
+    obj_handle_t as_fn, as_lib; char as_name[64];
+    UINT ms_tg[3], as_tg[3];                        /* numthreads from reflection: threads per mesh / object threadgroup */
+    UINT ms_payload, ms_max_verts, ms_max_prims, ms_topology;   /* payload bytes; mesh outputs (log only); IRMeshShaderPrimitiveTopology */
 };
 
 /* ml1083: TESSELLATION.
@@ -1850,6 +1858,7 @@ enum mad_ck {
     MC_QUERY_BEGIN, MC_QUERY_END, MC_QUERY_RESOLVE,   /* ml1088: occlusion queries */
     MC_BARRIER,   /* ml1091: a ResourceBarrier; ends an open compute or blit encoder so the fence chain orders what follows */
     MC_CBV_LATCH,   /* madeira-bcd static-cbv: a table's constant-buffer descriptors as they were when a draw was recorded */
+    MC_DISPATCH_MESH, MC_DISPATCH_MESH_INDIRECT,   /* madeira-doge: DispatchMesh (u.dispatch) and ExecuteIndirect with DISPATCH_MESH (u.ind); draws, replayed by exec_draw. Last, so every older value stays */
 };
 struct mad_cmd {
     enum mad_ck kind;
@@ -2683,6 +2692,7 @@ static void f7_store_census(struct mad_exec *e, const struct mad_resource *r, UI
             if (c->u.rts.depth == r) rebound = 1;
             break;
         case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH: case MC_DISPATCH_INDIRECT:
+        case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT:
             if (rebound) { cls = &g_ac_st_rebound; goto done; }
             break;
         case MC_BARRIER:
@@ -2953,6 +2963,7 @@ static int mad_hoist_plan(const struct mad_list *l) {
         const struct mad_cmd *c = &l->cmds[i];
         switch (c->kind) {
         case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: seen_draw = 1; break;
+        case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT: seen_draw = 1; break;   /* madeira-doge: mesh dispatches are draws */
         case MC_DISPATCH: case MC_DISPATCH_INDIRECT: if (seen_draw) gain++; break;
         case MC_COPY_BB: if (seen_draw) gain++; break;
         case MC_FILL_BB: if (seen_draw) gain++; break;
@@ -4869,6 +4880,7 @@ static int exec_area_scan(const struct mad_exec *e, UINT fw, UINT fh, UINT *ow, 
         switch (c->kind) {
         case MC_SCISSOR: sc = c->u.scissor; has = 1; break;
         case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT:
+        case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT:
             exec_area_need(e, sc, has, fw, fh, &nw, &nh);
             if (nw > mw) mw = nw; if (nh > mh) mh = nh;
             ndraw++;
@@ -4914,6 +4926,7 @@ static int exec_depth_overwritten(const struct mad_exec *e, UINT fw, UINT fh) { 
         case MC_SCISSOR: sc = c->u.scissor; has_sc = 1; break;
         case MC_VP: vp = c->u.vp; has_vp = 1; break;
         case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT:
+        case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT:
             if (!pso || !pso->ds_overwrites) return 0;
             if (!has_vp || vp.TopLeftX > 0.0f || vp.TopLeftY > 0.0f || vp.TopLeftX + vp.Width < (float)fw || vp.TopLeftY + vp.Height < (float)fh) return 0;
             if (has_sc && (sc.left > 0 || sc.top > 0 || sc.right < (LONG)fw || sc.bottom < (LONG)fh)) return 0;
@@ -8060,6 +8073,7 @@ static int mad_skip_ps_match(const struct mad_pso *p) {
     return 0;
 }
 static int exec_u10_prepare(struct mad_exec *e, obj_handle_t out[4]);   /* madeira-doge */
+static volatile LONG g_mesh_drawn, g_mesh_ind_drawn;   /* madeira-doge: DispatchMesh draws encoded (direct, indirect records) */
 static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_render_setpso c_pso;
     struct wmtcmd_render_draw_indirect c_di;
@@ -8103,6 +8117,20 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     if (mad_fault_skip_pso(e->pso)) { MAD_SKIP(e); return; }   /* madeira-doge: skips outlive the diagnostics (gpu-fault-settle) */
     if (g_fault_diag) mad_fault_note(e, e->pso);   /* madeira-bcd: GPU fault attribution */
     gsemu = e->pso->gs_emu;
+    {   /* madeira-doge: a mesh-shader pipeline draws with DispatchMesh only, and DispatchMesh needs one (D3D12 drops
+         * both mismatches too). From here on gsemu 3 = native mesh shaders: the object and mesh stages take the
+         * bindings the vertex stage would (MAD_SETBUF_VS), nothing of the input assembler is read. */
+        const int mesh_cmd = c->kind == MC_DISPATCH_MESH || c->kind == MC_DISPATCH_MESH_INDIRECT;
+        if (mesh_cmd != (e->pso->ms_native != 0)) {
+            static LONG said;
+            if (InterlockedIncrement(&said) <= 8)
+                d3d12_log("[madeira-d3d12] %s; skipped (pipeline %p: vs/ms '%s' ps '%s')\n",
+                          mesh_cmd ? "DispatchMesh with a pipeline that has no mesh shader" : "a draw call with a mesh-shader pipeline (it takes DispatchMesh only)",
+                          (void *)e->pso, e->pso->vs_name, e->pso->ps_name);
+            MAD_SKIP(e); return;
+        }
+        if (mesh_cmd) gsemu = 3;
+    }
     if (e->pso->nu10 && !exec_u10_prepare(e, u10buf)) { MAD_SKIP(e); return; }   /* madeira-doge: before the render encoder opens */
     if (gsemu && (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT) && !(gsemu == 2 && e->tind_buf)) {
         static unsigned said; static const void *seen[8];
@@ -8141,7 +8169,8 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
         if (!exec_begin_render(e)) { MAD_SKIP(e); return; }
         g_dump_tables = 1;
     }
-    if ((e->pso->has_tess || e->topo >= D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST) &&
+    if (gsemu != 3 &&   /* madeira-doge: a mesh dispatch has no input topology; a patch list left in the IA state is not its own */
+        (e->pso->has_tess || e->topo >= D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST) &&
         !mad_dtess_draw_ok(e->pso, e->topo, c->kind == MC_DRAW || c->kind == MC_DRAW_INDEXED || e->tind_buf)) {   /* madeira-bcd: DXIL tessellation draws below */
         if (gsemu == 2 && (InterlockedIncrement(&g_dtess_bad_cps) % 64) == 1)
             d3d12_log("[madeira-d3d12] DXIL tessellation draw with topology %u (hull takes %u control points, kind %d) dropped\n",
@@ -8328,7 +8357,7 @@ tess_go:
      * shaders were computing their instance ids from an unbound buffer. For
      * indirect draws the argument buffer itself is bound, as Apple's helper
      * does, so the GPU reads the culling output the draw consumes. */
-    if (!tv) {   /* ml1083: a tessellation draw bound its arguments above */
+    if (!tv && gsemu != 3) {   /* ml1083: a tessellation draw bound its arguments above; madeira-doge: a mesh dispatch has none (no vertex or instance ids) */
         struct mad_list *l = e->l;
         /* ml1084: this used to take "the last slot taken" (ring_used - 1), which
          * is the argument slot only on the DXIL path. On the DXBC path the table
@@ -8408,7 +8437,7 @@ tess_go:
     { unsigned au; for (au = 0; au < e->n_air_use; au++) MAD_USE(e->air_use[au]); e->n_air_use = 0; }   /* madeira-doge: dxbc-tex-use */
     { unsigned hk; for (hk = 0; hk < e->nhz; hk++) MAD_USE_U(e->hz[hk].h, e->hz[hk].usage); if (e->nhz) InterlockedExchangeAdd(&g_hz_decl, (LONG)e->nhz); e->nhz = 0;
       if (e->mode == 9 && e->pso->backend != MADEIRA_IR_BACKEND_AIRCONV) InterlockedIncrement(&g_hz_dxil); }   /* madeira-doge fence-chain 9 (a DXIL pipeline's tables are not walked here: undeclared) */
-    if (gsemu || tv || e->pso->backend == MADEIRA_IR_BACKEND_AIRCONV) {   /* ml927: the object stage reads vertices and indices through the tables, not encoder bindings; ml1105: so does the DXBC vertex stage */
+    if ((gsemu && gsemu != 3) || tv || e->pso->backend == MADEIRA_IR_BACKEND_AIRCONV) {   /* ml927: the object stage reads vertices and indices through the tables, not encoder bindings; ml1105: so does the DXBC vertex stage; madeira-doge: not a mesh dispatch, which reads neither */
         for (i = 0; i < 16; i++) if (e->vb[i].res) MAD_USE(e->vb[i].res->buffer);
         if (e->ib) MAD_USE(e->ib->buffer);
     }
@@ -8546,6 +8575,37 @@ tess_go:
         MAD_APPEND(&c_mesh);
         InterlockedIncrement(&g_tess_drawn);
         if (c->kind == MC_DRAW) InterlockedIncrement(&g_tess_nonidx);
+    } else if (gsemu == 3) {
+        /* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 753, log 22:41): DispatchMesh.
+         * D3D12's grid is Metal's: with an amplification shader it counts object threadgroups (the object function
+         * sets the mesh grid itself, the converter's translation of the shader's DispatchMesh), without one it counts
+         * mesh threadgroups directly. The threads per threadgroup are each shader's numthreads, from reflection.
+         * D3D12_DISPATCH_MESH_ARGUMENTS is three UINTs, exactly what drawMeshThreadgroupsWithIndirectBuffer reads
+         * (MTLDispatchThreadgroupsIndirectArguments), so an indirect record is one indirect mesh draw. */
+        const struct mad_pso *mp = e->pso; static LONG said_dm;
+        struct WMTSize otg, mtg;
+        otg.width = mp->ms_native == 2 ? mp->as_tg[0] : 1; otg.height = mp->ms_native == 2 ? mp->as_tg[1] : 1; otg.depth = mp->ms_native == 2 ? mp->as_tg[2] : 1;
+        mtg.width = mp->ms_tg[0]; mtg.height = mp->ms_tg[1]; mtg.depth = mp->ms_tg[2];
+        if (c->kind == MC_DISPATCH_MESH_INDIRECT) {
+            if (!c->u.ind.args || !c->u.ind.args->buffer) { MAD_SKIP(e); tail->next.ptr = NULL; return; }
+            memset(&c_meshi, 0, sizeof c_meshi); c_meshi.type = WMTRenderCommandDrawMeshThreadgroupsIndirect;
+            c_meshi.indirect_args_buffer = c->u.ind.args->buffer; c_meshi.indirect_args_offset = c->u.ind.off;
+            c_meshi.object_threadgroup_size = otg; c_meshi.mesh_threadgroup_size = mtg;
+            MAD_APPEND(&c_meshi);
+            InterlockedIncrement(&g_mesh_ind_drawn);
+        } else {
+            memset(&c_mesh, 0, sizeof c_mesh); c_mesh.type = WMTRenderCommandDrawMeshThreadgroups;
+            c_mesh.threadgroup_per_grid.width = c->u.dispatch.x; c_mesh.threadgroup_per_grid.height = c->u.dispatch.y; c_mesh.threadgroup_per_grid.depth = c->u.dispatch.z;
+            c_mesh.object_threadgroup_size = otg; c_mesh.mesh_threadgroup_size = mtg;
+            MAD_APPEND(&c_mesh);
+            InterlockedIncrement(&g_mesh_drawn);
+        }
+        if (InterlockedIncrement(&said_dm) <= 4)
+            d3d12_log("[madeira-d3d12] DispatchMesh drawn: %s grid %ux%ux%u, ms '%s' %ux%ux%u threads, as '%s' %ux%ux%u threads, ps '%s', %u target(s)%s\n",
+                      c->kind == MC_DISPATCH_MESH_INDIRECT ? "indirect," : "direct,",
+                      c->kind == MC_DISPATCH_MESH ? c->u.dispatch.x : 0, c->kind == MC_DISPATCH_MESH ? c->u.dispatch.y : 0, c->kind == MC_DISPATCH_MESH ? c->u.dispatch.z : 0,
+                      mp->vs_name, mp->ms_tg[0], mp->ms_tg[1], mp->ms_tg[2], mp->ms_native == 2 ? mp->as_name : "(none)",
+                      (unsigned)otg.width, (unsigned)otg.height, (unsigned)otg.depth, mp->ps_name, e->enc_nrt, e->enc_depth ? " + depth" : "");
     } else if (gsemu && e->tind_buf && (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT)) {
         /* madeira-bcd: indirect DXIL tessellation -- the grid comes from the
          * dispatch arguments exec_tess_indirect_prep computed on the GPU */
@@ -10096,11 +10156,13 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 e.gui_rt = NULL;
             }
             break;
-        case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH_INDIRECT: {
+        case MC_DISPATCH_MESH: exec_draw(&e, c); break;   /* madeira-doge: DispatchMesh */
+        case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH_INDIRECT:
+        case MC_DISPATCH_MESH_INDIRECT: {   /* madeira-doge: 12-byte records; the count buffer is honoured by the same clamp, the two diagnostics below know draws and dispatches only */
             struct mad_cmd t = *c; UINT k; UINT64 toff = 0, coff = 0;
             int tess = 0;
             if (!c->u.ind.args || !c->u.ind.args->buffer) { e.skipped++; break; }
-            exec_indirect_probe(&e, c);   /* madeira-bcd: diagnostics, every 3 s per pipeline */
+            if (c->kind != MC_DISPATCH_MESH_INDIRECT) exec_indirect_probe(&e, c);   /* madeira-bcd: diagnostics, every 3 s per pipeline */
             if (c->u.ind.cnt && exec_clamp_indirect_prep(&e, c, &coff)) {   /* madeira-doge: the count buffer, honoured through a clamped copy */
                 t.u.ind.args = e.q->device->k_ring_res; t.u.ind.off = coff;
             }
@@ -10112,7 +10174,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 if (c->kind == MC_DISPATCH_INDIRECT) exec_dispatch(&e, &t); else exec_draw(&e, &t);
             }
             e.tind_buf = 0; e.tind_off = 0;
-            if (g_sd_state > 0 && g_ic_frames) mad_ic_note(&e, c);   /* madeira-bcd: ind-count */
+            if (g_sd_state > 0 && g_ic_frames && c->kind != MC_DISPATCH_MESH_INDIRECT) mad_ic_note(&e, c);   /* madeira-bcd: ind-count */
             break;
         }
         case MC_COPY_BB: case MC_COPY_B2T: case MC_COPY_T2B: case MC_COPY_T2T: case MC_FILL_BB: case MC_FILL_TEX: exec_copy(&e, c); break;
@@ -11188,6 +11250,20 @@ static int mad_ultimate_caps(void) {
     if (v < 0) {
         v = mad_cfg_int_pe("d3d12-ultimate-caps", 0) ? 1 : 0;   /* 1: OPTIONS6/OPTIONS7 report variable-rate shading, mesh shaders and sampler feedback (experiment, none implemented) */
         if (v) d3d12_log("[d3d12-caps] madeira-doge ultimate-caps=1 (d3d12-ultimate-caps, EXPERIMENT): OPTIONS6/7 report VRS tier 2, mesh shader tier 1, sampler feedback 0.9; nothing implements them\n");
+    }
+    return v;
+}
+
+/* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 753, log 22:41): d3d12-mesh-shaders (default 1)
+ * runs D3D12 mesh and amplification shaders as Metal mesh and object functions (mad_mesh_convert,
+ * list_DispatchMesh). 0 refuses them as every build before did: CreatePipelineState answers E_NOTIMPL for an
+ * AS/MS subobject, DispatchMesh is the unimplemented stub and the two root-signature visibilities are sent to
+ * the converter as ALL. It does not change what OPTIONS7 reports; that is d3d12-ultimate-caps. */
+static int mad_mesh_shaders_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        v = mad_cfg_int_pe("d3d12-mesh-shaders", 1) ? 1 : 0;   /* 1: mesh and amplification shader pipelines and DispatchMesh run as Metal mesh pipelines; 0: refused (E_NOTIMPL), as before */
+        d3d12_log("[madeira-d3d12] d3d12-mesh-shaders = %d (%s)\n", v, v ? "mesh/amplification shader pipelines are built as Metal mesh pipelines" : "mesh/amplification shader stages are refused");
     }
     return v;
 }
@@ -15399,6 +15475,8 @@ static ULONG STDMETHODCALLTYPE pso_Release(ID3D12PipelineState *T) {
         if (p->si_lib) NSObject_release(p->si_lib);   /* ml927 */
         if (p->gs_lib) NSObject_release(p->gs_lib);
         if (p->hs_lib) NSObject_release(p->hs_lib);   /* DXIL tessellation */
+        if (p->as_fn) NSObject_release(p->as_fn);     /* madeira-doge: mesh-shader pipeline */
+        if (p->as_lib) NSObject_release(p->as_lib);
         if (p->dsso) NSObject_release(p->dsso);
         if (p->cps) NSObject_release(p->cps);
         free(p->air);   /* ml1010 */
@@ -15574,6 +15652,8 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
         ss->shader_register = w[10]; ss->register_space = w[11];
         ss->visibility = w[12] == 1 ? MADEIRA_IR_VIS_VERTEX : w[12] == 2 ? MADEIRA_IR_VIS_HULL : w[12] == 3 ? MADEIRA_IR_VIS_DOMAIN
                        : w[12] == 4 ? MADEIRA_IR_VIS_GEOMETRY : w[12] == 5 ? MADEIRA_IR_VIS_PIXEL : MADEIRA_IR_VIS_ALL;
+        if ((w[12] == 6 || w[12] == 7) && mad_mesh_shaders_on())   /* madeira-doge: AMPLIFICATION / MESH, see the parameters below */
+            ss->visibility = w[12] == 7 ? MADEIRA_IR_VIS_MESH : MADEIRA_IR_VIS_AMPLIFICATION;
     }
 
     if (nsampler) {   /* ml923: the sampler descriptors the converter's implicit table slot points at */
@@ -15614,6 +15694,10 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
         UINT32 off  = rs_rd(p, n, poff + 12 * i + 8, &bad);
         if (bad) goto truncated;
         r->params[i].visibility = rs_vis((D3D12_SHADER_VISIBILITY)vis);
+        /* madeira-doge: mesh-shader pipelines. UE4 declares each stage's tables with that stage's visibility and
+         * the same registers, so AMPLIFICATION (6) and MESH (7) sent as ALL would collide with the pixel stage's. */
+        if ((vis == D3D12_SHADER_VISIBILITY_AMPLIFICATION || vis == D3D12_SHADER_VISIBILITY_MESH) && mad_mesh_shaders_on())
+            r->params[i].visibility = vis == D3D12_SHADER_VISIBILITY_MESH ? MADEIRA_IR_VIS_MESH : MADEIRA_IR_VIS_AMPLIFICATION;
         switch (type) {
         case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
             r->params[i].type = MADEIRA_IR_PARAM_CONSTANTS;
@@ -16777,6 +16861,11 @@ struct mad_convert_opts {
      * of being given to Metal; the call returns 0 with *defer_out set. */
     struct mad_deflib **defer_out;
     UINT64 *share_key_out;   /* madeira-doge: pso-archive, receives the library's two-word key */
+    /* madeira-doge: native mesh shaders. The stage the converter reported (IRShaderStage: 5 mesh, 6 amplification)
+     * and the mesh/amplification reflection that rides in the geometry fields (madeira_ir_abi.h): payload bytes
+     * and the mesh output topology; numthreads comes back through tg_out, the mesh output maxima through
+     * vs_output_size (vertices) and gs_max_prims (primitives). */
+    UINT *stage_out, *ms_payload, *ms_topology;
 };
 static obj_handle_t mad_convert_stage_opts(struct mad_device *d, struct mad_rootsig *rs,
                                       const void *dxil, SIZE_T dxil_len, const char *entry,
@@ -17916,6 +18005,9 @@ static obj_handle_t mad_convert_stage_opts(struct mad_device *d, struct mad_root
     if (o) {   /* ml927 */
         if (o->vs_output_size) *o->vs_output_size = a.ret_vs_output_size;
         if (o->gs_max_prims) *o->gs_max_prims = a.ret_gs_max_prims;
+        if (o->stage_out) *o->stage_out = a.ret_stage;   /* madeira-doge: mesh shaders */
+        if (o->ms_payload) *o->ms_payload = a.ret_gs_payload;
+        if (o->ms_topology) *o->ms_topology = a.ret_gs_passthrough;
         if (o->lib2_out) {
             *o->lib2_out = 0;
             if (a.ret_len2 && a.ret_len2 <= cap2 && buf2) {
@@ -18671,20 +18763,119 @@ static void mad_dtess_convert(struct mad_device *d, struct mad_rootsig *rs, stru
     free(L);
 }
 
+/* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 753, log 22:41): NATIVE MESH SHADERS.
+ *
+ * The game rendered for two and a half minutes, then created a pipeline with a
+ * mesh shader through CreatePipelineState, got E_NOTIMPL and stopped with
+ * "Shader compilation failures are Fatal". (It does not start at all when
+ * OPTIONS7 reports no mesh shader tier, so the stages have to exist.)
+ *
+ * Apple's converter compiles both stages natively -- no emulation mode: a D3D12
+ * mesh shader becomes a Metal mesh function, an amplification shader a Metal
+ * object function, and the amplification shader's DispatchMesh call sets the
+ * mesh grid of its object. So the pipeline is a plain MTLMeshRenderPipeline-
+ * Descriptor (objectFunction = AS or nil, meshFunction = MS, fragmentFunction =
+ * PS) and DispatchMesh(x, y, z) is drawMeshThreadgroups with the same grid
+ * (exec_draw, gsemu 3). Both stages read the root signature's top-level
+ * argument buffer at kIRArgumentBufferBindPoint and the two descriptor heaps,
+ * exactly as a vertex stage does, so every root parameter kind and the static
+ * samplers are bound by the code that binds them for the geometry emulation's
+ * object and mesh stages.
+ *
+ * What the pipeline and the draws need beyond the functions comes from
+ * reflection (IRShaderReflectionCopyMeshInfo / CopyAmplificationInfo, see
+ * madeira_ir_abi.h): each stage's numthreads (the threads per threadgroup
+ * Metal is told at every draw) and the payload size (payloadMemoryLength).
+ * winemetal's WMTMeshRenderPipelineInfo has no maxTotalThreadsPerObject/
+ * MeshThreadgroup or maxTotalThreadgroupsPerMeshObject; they stay 0, Metal's
+ * "no limit declared".
+ *
+ * Returns 1 with p->vs_fn (mesh) and, when given, p->as_fn (amplification)
+ * set; 0 after a log line that names what failed. */
+struct mad_mesh_stages { D3D12_SHADER_BYTECODE as, ms; };
+static const char *mad_mesh_topology_name(UINT t) { return t == 0 ? "points" : t == 1 ? "lines" : t == 2 ? "triangles" : "undefined"; }
+static int mad_mesh_convert(struct mad_device *d, struct mad_rootsig *rs, struct mad_pso *p, const struct mad_mesh_stages *ms) {
+    struct madeira_ir_loc locs[MAD_LOC_MAX]; unsigned nl = 0;
+    struct mad_convert_opts o; UINT stage = 0, payload = 0;
+    static LONG said_fail;
+    memset(&o, 0, sizeof o);
+    o.name_out = p->vs_name; o.name_cap = sizeof p->vs_name;
+    o.stage_out = &stage; o.ms_payload = &payload; o.ms_topology = &p->ms_topology;
+    o.vs_output_size = &p->ms_max_verts; o.gs_max_prims = &p->ms_max_prims;
+    p->vs_fn = mad_convert_stage_opts(d, rs, ms->ms.pShaderBytecode, ms->ms.BytecodeLength, NULL, &p->vs_lib, "MS",
+                                      NULL, 0, NULL, p->ms_tg, locs, &nl, &o);
+    if (!p->vs_fn) {
+        if (InterlockedIncrement(&said_fail) <= 16)
+            d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: the mesh shader (%u bytes) did not convert\n", (unsigned)ms->ms.BytecodeLength);
+        return 0;
+    }
+    if (stage != 5 /* IRShaderStageMesh */) {
+        if (InterlockedIncrement(&said_fail) <= 16)
+            d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: the MS subobject's bytecode '%s' is converter stage %u, not a mesh shader (5)\n", p->vs_name, stage);
+        return 0;
+    }
+    if (!p->ms_tg[0] || !p->ms_tg[1] || !p->ms_tg[2]) {
+        if (InterlockedIncrement(&said_fail) <= 16)
+            d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: mesh shader '%s' reported numthreads %ux%ux%u (a converter without "
+                      "IRShaderReflectionCopyMeshInfo, or a cache entry written by one); DispatchMesh cannot be sized\n",
+                      p->vs_name, p->ms_tg[0], p->ms_tg[1], p->ms_tg[2]);
+        return 0;
+    }
+    mad_apply_reflected_layout(p, rs, locs, nl, "MS");
+    p->ms_payload = payload;
+    p->ms_native = 1;
+    if (ms->as.BytecodeLength) {
+        memset(&o, 0, sizeof o); stage = 0; payload = 0; nl = 0;
+        o.name_out = p->as_name; o.name_cap = sizeof p->as_name;
+        o.stage_out = &stage; o.ms_payload = &payload;
+        p->as_fn = mad_convert_stage_opts(d, rs, ms->as.pShaderBytecode, ms->as.BytecodeLength, NULL, &p->as_lib, "AS",
+                                          NULL, 0, NULL, p->as_tg, locs, &nl, &o);
+        if (!p->as_fn) {
+            if (InterlockedIncrement(&said_fail) <= 16)
+                d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: the amplification shader (%u bytes, ms '%s') did not convert\n",
+                          (unsigned)ms->as.BytecodeLength, p->vs_name);
+            return 0;
+        }
+        if (stage != 6 /* IRShaderStageAmplification */) {
+            if (InterlockedIncrement(&said_fail) <= 16)
+                d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: the AS subobject's bytecode '%s' is converter stage %u, not an amplification shader (6)\n", p->as_name, stage);
+            return 0;
+        }
+        if (!p->as_tg[0] || !p->as_tg[1] || !p->as_tg[2]) {
+            if (InterlockedIncrement(&said_fail) <= 16)
+                d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: amplification shader '%s' reported numthreads %ux%ux%u (a converter without "
+                          "IRShaderReflectionCopyAmplificationInfo, or a cache entry written by one); DispatchMesh cannot be sized\n",
+                          p->as_name, p->as_tg[0], p->as_tg[1], p->as_tg[2]);
+            return 0;
+        }
+        mad_apply_reflected_layout(p, rs, locs, nl, "AS");
+        if (payload > p->ms_payload) p->ms_payload = payload;   /* the two stages agree on the payload type; the larger report is safe */
+        if (p->ms_payload > 16384) {   /* D3D12's own limit; the descriptor field is 16 bits wide */
+            if (InterlockedIncrement(&said_fail) <= 16)
+                d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: payload of %u bytes (as '%s', ms '%s') is over D3D12's 16384\n",
+                          p->ms_payload, p->as_name, p->vs_name);
+            return 0;
+        }
+        p->ms_native = 2;
+    } else p->ms_payload = 0;   /* no object stage: Metal wants no payload length either */
+    return 1;
+}
 static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
-        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out);
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, const struct mad_mesh_stages *ms, REFIID riid, void **out);
 static HRESULT STDMETHODCALLTYPE device_CreateGraphicsPipelineState(ID3D12Device *This,
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {   /* madeira-bcd: timed */
     LONG64 t0 = mad_qpc();
-    HRESULT hr = device_CreateGraphicsPipelineState_impl(This, desc, riid, out);
+    HRESULT hr = device_CreateGraphicsPipelineState_impl(This, desc, NULL, riid, out);
     LONG n;
     InterlockedExchangeAdd64(&g_pt_gfx, mad_qpc() - t0);
     n = InterlockedIncrement(&g_pn_gfx);
     if ((n % 2000) == 0) mad_pso_time_report("every 2000 graphics pipelines");
     return hr;
 }
+/* ms (madeira-doge): NULL for every classic pipeline. Set by mad_mesh_pso_create: the pipeline's vertex side is a mesh
+ * shader (and maybe an amplification shader) instead of desc->VS, which is then empty like GS/HS/DS and the input layout. */
 static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
-        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, const struct mad_mesh_stages *ms, REFIID riid, void **out) {
     struct mad_device *d = (struct mad_device *)This;
     struct mad_rootsig *rs;
     struct mad_pso *p;
@@ -18698,8 +18889,8 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
     HRESULT hr;
     if (!desc || !out) return E_INVALIDARG;
     /* madeira-doge: pso-lazy-libs -- only a plain pipeline, which pso-lazy builds at its first draw */
-    defer_libs = !desc->GS.pShaderBytecode && !desc->HS.pShaderBytecode && !desc->DS.pShaderBytecode && mad_pso_lazy_libs_on();
-    if (!desc->VS.pShaderBytecode) { d3d12_log("[madeira-d3d12] pipeline has no vertex shader\n"); return E_INVALIDARG; }
+    defer_libs = !ms && !desc->GS.pShaderBytecode && !desc->HS.pShaderBytecode && !desc->DS.pShaderBytecode && mad_pso_lazy_libs_on();
+    if (!ms && !desc->VS.pShaderBytecode) { d3d12_log("[madeira-d3d12] pipeline has no vertex shader\n"); return E_INVALIDARG; }
     if (desc->GS.pShaderBytecode || desc->HS.pShaderBytecode || desc->DS.pShaderBytecode) {   /* ml926: stages this runtime cannot run yet */
         static unsigned said; if (said++ < 12)
             d3d12_log("[madeira-d3d12] pipeline carries %s%s%s (%u/%u/%u bytes) which this runtime DROPS; VS %u B, PS %u B\n",
@@ -18723,6 +18914,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
             !mad_bc_is_dxbc(desc->HS.pShaderBytecode, desc->HS.BytecodeLength) &&
             !mad_bc_is_dxbc(desc->DS.pShaderBytecode, desc->DS.BytecodeLength) && mad_dtess_on())
             mad_dtess_convert(d, rs, p, desc, vsin, &nvsin);   /* DXIL tessellation; sets gs_emu = 2 when usable */
+        if (ms && !mad_mesh_convert(d, rs, p, ms)) { pso_Release((ID3D12PipelineState *)p); return E_FAIL; }   /* madeira-doge: mesh shaders; logged there */
         if (desc->GS.pShaderBytecode && !mad_bc_is_dxbc(desc->GS.pShaderBytecode, desc->GS.BytecodeLength)) {   /* ml927: geometry-shader pipeline -> converter mesh emulation; ml1147: DXIL only */
             struct madeira_ir_input_layout *L = calloc(1, sizeof *L);
             struct mad_convert_opts ov, og;
@@ -18759,7 +18951,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
                 nvsin = 0; nl = 0;
             } }
         }
-        if (!p->gs_emu) {
+        if (!p->gs_emu && !ms) {   /* madeira-doge: a mesh-shader pipeline has no vertex stage */
         /* ml1011: the ordinary vertex path now supplies the input layout too, so
          * a DXBC-backend vertex shader fetches vertices itself instead of
          * declaring stage_in attributes Metal has no descriptor for. */
@@ -19128,6 +19320,43 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
     }
     rp.max_tessellation_factor = 16;   /* Metal requires 1..64 even when unused */
 
+    if (ms) {   /* madeira-doge: the native mesh-shader pipeline, see mad_mesh_convert. Built here, never lazily: its failure is the caller's HRESULT */
+        struct WMTMeshRenderPipelineInfo mp; obj_handle_t err = 0;
+        static LONG said_made, said_nofs, said_refused;
+        memset(&mp, 0, sizeof mp);
+        memcpy(mp.colors, rp.colors, sizeof mp.colors);
+        mp.alpha_to_coverage_enabled = rp.alpha_to_coverage_enabled;
+        mp.rasterization_enabled = true;
+        mp.raster_sample_count = rp.raster_sample_count;
+        mp.depth_pixel_format = rp.depth_pixel_format; mp.stencil_pixel_format = rp.stencil_pixel_format;
+        mp.object_function = p->as_fn; mp.mesh_function = p->vs_fn; mp.fragment_function = p->ps_fn;
+        if (!mp.fragment_function) {   /* depth-only: Metal aborts on a mesh pipeline with a nil fragment function (see the geometry path below) */
+            mad_kernels_ready(d);
+            mp.fragment_function = d->k_null_fs;
+            if (InterlockedIncrement(&said_nofs) <= 4)
+                d3d12_log("[madeira-d3d12] mesh-shader pipeline without a pixel shader (ms '%s'): %s\n", p->vs_name,
+                          mp.fragment_function ? "using the empty fragment function" : "no empty fragment function available");
+        }
+        mp.payload_memory_length = (uint16_t)p->ms_payload;   /* the amplification shader's payload; 0 without one */
+        if (mp.fragment_function) p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &mp, &err);
+        if (err) mad_log_nserror("mesh-shader pipeline", err);
+        if (!p->rps) {
+            if (InterlockedIncrement(&said_refused) <= 16)
+                d3d12_log("[madeira-d3d12] mesh-shader pipeline refused: %s (ms '%s', as '%s', ps '%s', %u targets, depth fmt %u, %u samples)\n",
+                          mp.fragment_function ? "Metal did not build it" : "it has no pixel shader and the empty fragment function is missing",
+                          p->vs_name, p->ms_native == 2 ? p->as_name : "(none)", p->ps_name[0] ? p->ps_name : "(none)",
+                          desc->NumRenderTargets, (unsigned)desc->DSVFormat, (unsigned)rp.raster_sample_count);
+            pso_Release((ID3D12PipelineState *)p);
+            return E_FAIL;
+        }
+        if (InterlockedIncrement(&said_made) <= 4)
+            d3d12_log("[madeira-d3d12] mesh-shader pipeline created (%s an amplification shader): ms '%s' %ux%ux%u threads, up to %u vertices / %u %s; "
+                      "as '%s' %ux%ux%u threads, payload %u bytes; ps '%s'; %u targets, depth fmt %u\n",
+                      p->ms_native == 2 ? "with" : "without", p->vs_name, p->ms_tg[0], p->ms_tg[1], p->ms_tg[2],
+                      p->ms_max_verts, p->ms_max_prims, mad_mesh_topology_name(p->ms_topology),
+                      p->ms_native == 2 ? p->as_name : "(none)", p->as_tg[0], p->as_tg[1], p->as_tg[2], p->ms_payload,
+                      p->ps_name[0] ? p->ps_name : "(none)", desc->NumRenderTargets, (unsigned)desc->DSVFormat);
+    }
     if (p->gs_emu) {   /* ml927 */
         struct WMTMeshRenderPipelineInfo mp; struct WMTGeometryEmulationInfo ge; obj_handle_t err = 0;
         memset(&mp, 0, sizeof mp); memset(&ge, 0, sizeof ge);
@@ -19176,7 +19405,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
      * pipeline the game cannot create is a material it never draws. Only a
      * patch-list draw can use such a pipeline, and those go through the mesh
      * pipelines below. */
-    if (!p->gs_emu && !p->has_tess && !p->vs_obj_only) {   /* madeira-doge: an object-only vertex library has no plain pipeline */
+    if (!p->gs_emu && !p->has_tess && !p->vs_obj_only && !ms) {   /* madeira-doge: an object-only vertex library has no plain pipeline; nor has a mesh-shader pipeline */
         if (mad_pso_lazy_on() && !(desc->GS.pShaderBytecode && desc->GS.BytecodeLength)) {
             /* madeira-bcd: descriptors kept, built by mad_pso_realize */
             p->lazy = 1; p->rp = rp; p->has_vd = has_vd; if (has_vd) p->vd = vd;
@@ -20205,6 +20434,20 @@ static void STDMETHODCALLTYPE list_Dispatch(ID3D12GraphicsCommandList *This, UIN
     c = mad_list_push((struct mad_list *)This, MC_DISPATCH);
     if (c) { c->u.dispatch.x = x; c->u.dispatch.y = y; c->u.dispatch.z = z; }
 }
+/* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 753, log 22:41): ID3D12GraphicsCommandList6::DispatchMesh
+ * (was the generated stub). Recorded as a draw of its own kind and replayed by exec_draw with the mesh-shader
+ * pipeline bound then; a grid with a zero side draws nothing in D3D12 and is not recorded. With madeira.cfg
+ * d3d12-mesh-shaders = 0 it is the stub again. */
+static void STDMETHODCALLTYPE list_DispatchMesh(ID3D12GraphicsCommandList7 *This, UINT x, UINT y, UINT z) {
+    struct mad_cmd *c; static LONG said;
+    if (!mad_mesh_shaders_on()) { madeira_d3d12_note_unimplemented("ID3D12GraphicsCommandList7", "DispatchMesh"); return; }
+    if (InterlockedIncrement(&said) == 1)
+        d3d12_log("[madeira-d3d12] DispatchMesh: first call, %u x %u x %u thread groups (recorded; drawn when its command list executes)\n", x, y, z);
+    if (!x || !y || !z) return;
+    if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 0);   /* static-cbv: latched as a draw is */
+    c = mad_list_push((struct mad_list *)This, MC_DISPATCH_MESH);
+    if (c) { c->u.dispatch.x = x; c->u.dispatch.y = y; c->u.dispatch.z = z; }
+}
 static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *This, UINT n, const D3D12_RESOURCE_BARRIER *b) {
     /* ml1091: recorded. Metal tracks hazards only for DIRECTLY declared
      * resources; a barrier here is the one place the application tells us a
@@ -20277,7 +20520,11 @@ static void STDMETHODCALLTYPE list_ExecuteIndirect(ID3D12GraphicsCommandList *Th
     case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW: kind = MC_DRAW_INDIRECT; break;
     case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED: kind = MC_DRAW_INDEXED_INDIRECT; break;
     case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: kind = MC_DISPATCH_INDIRECT; break;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH:   /* madeira-doge: D3D12_DISPATCH_MESH_ARGUMENTS == Metal's indirect mesh arguments (three UINTs), see exec_draw */
+        if (mad_mesh_shaders_on()) { kind = MC_DISPATCH_MESH_INDIRECT; break; }
+        goto refuse_type;   /* d3d12-mesh-shaders = 0: refused as before */
     default:
+    refuse_type:
         if (said_multi++ < 4) d3d12_log("[madeira-d3d12] ExecuteIndirect: argument type %u is not implemented; skipped\n", (unsigned)cs->args[0].Type);
         return;
     }
@@ -20947,6 +21194,42 @@ static HRESULT STDMETHODCALLTYPE device_SetEventOnMultipleFenceCompletion(ID3D12
     }
 }
 
+/* madeira-doge (2026-12-05; FINAL FANTASY VII REBIRTH, build 753, log 22:41): a pipeline-state stream with a mesh
+ * shader (and maybe an amplification shader). D3D12 allows MS [+ AS] [+ PS] and nothing else of the geometry side;
+ * the rest of the stream -- targets, depth, blend, sample count, rasterizer -- is what the classic creator already
+ * turns into Metal state, so it is handed over with the vertex-side stages empty. Every refusal has its own line. */
+static HRESULT mad_mesh_pso_create(ID3D12Device *This, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *g, const struct mad_mesh_stages *mst,
+                                   int have_vs, int have_cs, REFIID riid, void **out) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC m = *g;
+    const char *why = NULL;
+    static LONG said, said_so;
+    LONG64 t0 = mad_qpc();
+    HRESULT hr;
+    *out = NULL;
+    if (!mst->ms.BytecodeLength) why = "an amplification shader without a mesh shader";
+    else if (!mst->ms.pShaderBytecode || (mst->as.BytecodeLength && !mst->as.pShaderBytecode)) why = "a shader with a length and no bytecode";
+    else if (have_vs || have_cs) why = have_vs ? "a vertex shader beside the mesh shader" : "a compute shader beside the mesh shader";
+    else if (g->GS.BytecodeLength || g->HS.BytecodeLength || g->DS.BytecodeLength) why = "a geometry, hull or domain shader beside the mesh shader";
+    else if (mad_bc_is_dxbc(mst->ms.pShaderBytecode, mst->ms.BytecodeLength) ||
+             (mst->as.BytecodeLength && mad_bc_is_dxbc(mst->as.pShaderBytecode, mst->as.BytecodeLength))) why = "mesh or amplification bytecode that is not DXIL";
+    if (why) {
+        if (InterlockedIncrement(&said) <= 16)
+            d3d12_log("[madeira-d3d12] CreatePipelineState: mesh-shader pipeline refused: the stream carries %s (ms %u B, as %u B, ps %u B)\n",
+                      why, (unsigned)mst->ms.BytecodeLength, (unsigned)mst->as.BytecodeLength, (unsigned)g->PS.BytecodeLength);
+        return E_INVALIDARG;
+    }
+    if (g->StreamOutput.NumEntries && InterlockedIncrement(&said_so) <= 4)
+        d3d12_log("[madeira-d3d12] CreatePipelineState: mesh-shader pipeline with %u stream-output entries; stream output is not implemented and is ignored\n",
+                  g->StreamOutput.NumEntries);
+    memset(&m.VS, 0, sizeof m.VS); memset(&m.GS, 0, sizeof m.GS); memset(&m.HS, 0, sizeof m.HS); memset(&m.DS, 0, sizeof m.DS);
+    memset(&m.InputLayout, 0, sizeof m.InputLayout);   /* a mesh shader has no input assembler */
+    if (!m.PS.BytecodeLength) m.PS.pShaderBytecode = NULL;
+    hr = device_CreateGraphicsPipelineState_impl(This, &m, mst, riid, out);
+    InterlockedExchangeAdd64(&g_pt_gfx, mad_qpc() - t0);   /* counted with the graphics pipelines (madeira-bcd: timed) */
+    InterlockedIncrement(&g_pn_gfx);
+    return hr;
+}
+
 /* Pipeline-state stream (ID3D12Device2). Each subobject is a UINT type tag
  * followed by its payload at the payload's own alignment, and the next
  * subobject starts pointer-aligned -- the layout of D3DX12's
@@ -20956,11 +21239,12 @@ static HRESULT STDMETHODCALLTYPE device_CreatePipelineState(ID3D12Device10 *This
         const D3D12_PIPELINE_STATE_STREAM_DESC *sd, REFIID riid, void **out) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC g;
     D3D12_COMPUTE_PIPELINE_STATE_DESC c;
+    struct mad_mesh_stages mst;   /* madeira-doge: the AS / MS subobjects */
     const BYTE *p; SIZE_T off = 0;
     int have_cs = 0, have_gfx = 0;
     unsigned i;
     if (!sd || !sd->pPipelineStateSubobjectStream || !out) return E_INVALIDARG;
-    memset(&g, 0, sizeof g); memset(&c, 0, sizeof c);
+    memset(&g, 0, sizeof g); memset(&c, 0, sizeof c); memset(&mst, 0, sizeof mst);
     /* defaults match D3DX12's CD3DX12_DEFAULT helpers */
     g.SampleMask = 0xffffffffu;
     g.SampleDesc.Count = 1;
@@ -21033,8 +21317,12 @@ static HRESULT STDMETHODCALLTYPE device_CreatePipelineState(ID3D12Device10 *This
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS: c.CS = *(const D3D12_SHADER_BYTECODE *)pl; if (c.CS.BytecodeLength) have_cs = 1; break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS:
             if (((const D3D12_SHADER_BYTECODE *)pl)->BytecodeLength) {
-                d3d12_log("[madeira-d3d12] CreatePipelineState: mesh/amplification shader stages are not implemented\n");
-                return E_NOTIMPL;
+                if (!mad_mesh_shaders_on()) {   /* madeira.cfg d3d12-mesh-shaders = 0: as before */
+                    d3d12_log("[madeira-d3d12] CreatePipelineState: mesh/amplification shader stages are not implemented\n");
+                    return E_NOTIMPL;
+                }
+                if (t == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS) mst.as = *(const D3D12_SHADER_BYTECODE *)pl;
+                else mst.ms = *(const D3D12_SHADER_BYTECODE *)pl;
             }
             break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: g.StreamOutput = *(const D3D12_STREAM_OUTPUT_DESC *)pl; break;
@@ -21070,6 +21358,8 @@ static HRESULT STDMETHODCALLTYPE device_CreatePipelineState(ID3D12Device10 *This
         }
         off = (off + sz + sizeof(void *) - 1) & ~(sizeof(void *) - 1);   /* next subobject: pointer-aligned */
     }
+    if (mst.ms.BytecodeLength || mst.as.BytecodeLength)   /* madeira-doge: a mesh-shader pipeline (only with d3d12-mesh-shaders on) */
+        return mad_mesh_pso_create((ID3D12Device *)This, &g, &mst, have_gfx, have_cs, riid, out);
     if (have_cs && !have_gfx) return device_CreateComputePipelineState((ID3D12Device *)This, &c, riid, out);
     if (have_gfx) return device_CreateGraphicsPipelineState((ID3D12Device *)This, &g, riid, out);
     d3d12_log("[madeira-d3d12] CreatePipelineState: stream carried no VS and no CS; refused\n");
@@ -21481,6 +21771,7 @@ static void build_vtables(void) {
     g_list_vtbl.ResourceBarrier         = (void *)list_ResourceBarrier;
     g_list_vtbl.Dispatch                = (void *)list_Dispatch;
     g_list_vtbl.ExecuteIndirect         = (void *)list_ExecuteIndirect;
+    g_list_vtbl.DispatchMesh            = (void *)list_DispatchMesh;   /* madeira-doge: mesh shaders (the stub's behaviour with d3d12-mesh-shaders = 0) */
     g_list_vtbl.SetGraphicsRootShaderResourceView  = (void *)list_SetGraphicsRootShaderResourceView;
     g_list_vtbl.SetGraphicsRootUnorderedAccessView = (void *)list_SetGraphicsRootUnorderedAccessView;
     g_list_vtbl.SetGraphicsRoot32BitConstant       = (void *)list_SetGraphicsRoot32BitConstant;
