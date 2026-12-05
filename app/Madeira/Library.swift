@@ -3338,6 +3338,18 @@ struct LibraryDetail: View {
                     SteamAchievementsSection(appID: appID)
                     SteamEntrySection(entry: $entry) { leaving = true; dismiss() }
                 }
+                // madeira-doge: this game's own "Friends see you as" (owner's request, 2026-12-05). The line in the
+                // game's file is exported after madeira.cfg's, so the Dock host reads it instead of the Settings
+                // choice (MadeiraDock.hostArguments asks the game's file first too).
+                if MadeiraDock.enabled && entry.desktop != true
+                    && ((entry.steamAppID != nil && !entry.startsSteamGameDirectly) || entry.steamShortcut == true) {
+                    Section {
+                        bcdPicker("Friends see you as", "env.MADEIRA_DOCK_PRESENCE",
+                                  [("", "Same as Settings"), ("1", "Online, playing the game"), ("3", "Away"), ("7", "Invisible"), ("0", "Offline")])
+                    } header: { Text("Steam status") } footer: {
+                        Text("How your Steam friends see you while this game runs. Same as Settings follows Settings › Steam › Friends see you as. Applies from the next start of this game.")
+                    }
+                }
                 Section {
                     // The Windows screen the game renders for (and the Desktop's size).
                     // ml1172: this device's choices (ResolutionChoices), grouped.
