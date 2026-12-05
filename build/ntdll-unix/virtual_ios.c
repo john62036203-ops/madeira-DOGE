@@ -25858,6 +25858,7 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
     void *base;
     NTSTATUS status;
     ULONG_PTR start, end;
+    int ceiling_added = 0;   /* madeira-doge: limit_high below is our furniture ceiling, not the caller's */
     BOOL top_down = (image_info->image_charact & IMAGE_FILE_DLL) &&
                     (image_info->image_flags & IMAGE_FLAGS_ImageDynamicallyRelocated);
 #ifdef WINE_IOS
@@ -25939,8 +25940,11 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
         /* task #35 furniture ceiling: images pack below it (inclusive limit).
          * Disabled while ios_furniture_ceiling == 0 — see its definition. */
         if (!limit_high)
+        {
+            ceiling_added = ios_furniture_ceiling && ios_furniture_ceiling - 1 < (ULONG_PTR)user_space_limit;
             limit_high = ios_furniture_ceiling ? min( (ULONG_PTR)user_space_limit, ios_furniture_ceiling - 1 )
                                                : (ULONG_PTR)user_space_limit;
+        }
     }
 
 #ifdef WINE_IOS
@@ -26085,7 +26089,36 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
 
     /* then any suitable address */
 
-    return map_view( view_ret, NULL, size, top_down ? MEM_TOP_DOWN : 0, vprot, limit_low, limit_high, 0 );
+    status = map_view( view_ret, NULL, size, top_down ? MEM_TOP_DOWN : 0, vprot, limit_low, limit_high, 0 );
+#ifdef WINE_IOS
+    /* madeira-doge (2026-12-06; FINAL FANTASY VII REBIRTH, build 754, log 23:52): once the space
+     * below our ceiling was full, the game's load of mmdevapi.dll got STATUS_NO_MEMORY
+     * ("[dll-missing] ... mmdevapi.dll status=c0000017", no MMDeviceEnumerator, no sound) while
+     * ordinary allocations were already being placed above the ceiling. The ceiling is the only
+     * limit here when the caller gave none, so try once more without it.
+     * MADEIRA_IMAGE_CEILING_RELAX=0: fail as before. */
+    if (status == STATUS_NO_MEMORY && ceiling_added)
+    {
+        static int img_relax = -1;
+        static unsigned long ir_n;
+
+        if (img_relax < 0)
+        {
+            const char *ie = getenv( "MADEIRA_IMAGE_CEILING_RELAX" );
+            img_relax = !(ie && ie[0] == '0');
+        }
+        if (img_relax)
+        {
+            status = map_view( view_ret, NULL, size, 0, vprot, limit_low, (ULONG_PTR)user_space_limit, 0 );
+            if (++ir_n <= 8 || !(ir_n % 64))
+                dprintf( 2, "[va-scan] madeira-doge image #%lu: 0x%lx bytes did not fit below the ceiling %p;"
+                            " without the ceiling: status=%#x at %p\n",
+                         ir_n, (unsigned long)size, (void *)ios_furniture_ceiling, (unsigned int)status,
+                         status ? NULL : (*view_ret)->base );
+        }
+    }
+#endif
+    return status;
 }
 
 
