@@ -11167,7 +11167,29 @@ static D3D_FEATURE_LEVEL mad_fl_ceiling(void) {
         v = mad_cfg_int_pe("d3d12-fl-12-1", 0) ? 1 : 0;   /* 1: feature level 12_1 claimed (12_0 otherwise); OPTIONS still reports no conservative rasterization or ROVs */
         if (v) d3d12_log("[d3d12-caps] fl-12-1=1 (d3d12-fl-12-1): feature level 12_1 claimed; OPTIONS still reports no conservative rasterization or ROVs\n");
     }
+    {   /* madeira-doge (owner's request, 2026-12-05; FINAL FANTASY VII REBIRTH creates its device at 12_2
+         * and shows "DX12 is not supported on your system" when that is refused, build 740 log 14:57):
+         * d3d12-fl-12-2 = 1 claims 12_2 (0xc200). An EXPERIMENT: nothing 12_2 requires is added by it. */
+        static int v2 = -1;
+        if (v2 < 0) {
+            v2 = mad_cfg_int_pe("d3d12-fl-12-2", 0) ? 1 : 0;   /* 1: feature level 12_2 claimed (experiment); the OPTIONS answers stay as they are unless d3d12-ultimate-caps = 1 */
+            if (v2) d3d12_log("[d3d12-caps] madeira-doge fl-12-2=1 (d3d12-fl-12-2, EXPERIMENT): feature level 12_2 claimed; mesh shaders, DXR, variable-rate shading and sampler feedback are not implemented\n");
+        }
+        if (v2) return (D3D_FEATURE_LEVEL)0xc200;
+    }
     return v ? D3D_FEATURE_LEVEL_12_1 : D3D_FEATURE_LEVEL_12_0;
+}
+
+/* madeira-doge: d3d12-ultimate-caps = 1 (EXPERIMENT, default 0) answers OPTIONS6 and OPTIONS7 the way a
+ * DirectX 12 Ultimate adapter does (variable-rate shading tier 2, mesh shader tier 1, sampler feedback
+ * tier 0.9) although none of it is implemented. It only shows how far a game that checks them gets. */
+static int mad_ultimate_caps(void) {
+    static int v = -1;
+    if (v < 0) {
+        v = mad_cfg_int_pe("d3d12-ultimate-caps", 0) ? 1 : 0;   /* 1: OPTIONS6/OPTIONS7 report variable-rate shading, mesh shaders and sampler feedback (experiment, none implemented) */
+        if (v) d3d12_log("[d3d12-caps] madeira-doge ultimate-caps=1 (d3d12-ultimate-caps, EXPERIMENT): OPTIONS6/7 report VRS tier 2, mesh shader tier 1, sampler feedback 0.9; nothing implements them\n");
+    }
+    return v;
 }
 
 /* madeira-bcd: the highest shader model SHADER_MODEL reports. 6.6 (the
@@ -11353,10 +11375,28 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
         if (tier) o->RaytracingTier = tier == 11 ? D3D12_RAYTRACING_TIER_1_1 : D3D12_RAYTRACING_TIER_1_0;
         return S_OK;
     }
+    case D3D12_FEATURE_D3D12_OPTIONS6:
+    case D3D12_FEATURE_D3D12_OPTIONS7: {
+        /* madeira-doge: logged, so a log shows what a 12_2 game asks; zero (the honest answer)
+         * unless d3d12-ultimate-caps = 1. The fields are written by position: OPTIONS6 is five
+         * 32-bit values (the third the VRS tier, the fourth the image tile size), OPTIONS7 two
+         * (mesh shader tier, sampler feedback tier). */
+        static LONG said6, said7;
+        UINT *u = data;
+        int six = feature == D3D12_FEATURE_D3D12_OPTIONS6;
+        memset(data, 0, size);
+        if (mad_ultimate_caps()) {
+            if (six && size >= 5 * sizeof(UINT)) { u[2] = 2; u[3] = 16; }
+            if (!six && size >= 2 * sizeof(UINT)) { u[0] = 10; u[1] = 90; }
+        }
+        if (InterlockedIncrement(six ? &said6 : &said7) <= 2)
+            d3d12_log("[d3d12-caps] madeira-doge OPTIONS%d asked (%u bytes): %s\n", six ? 6 : 7, (unsigned)size,
+                      mad_ultimate_caps() ? "claimed (d3d12-ultimate-caps)" : "all zero");
+        return S_OK;
+    }
     case D3D12_FEATURE_D3D12_OPTIONS2:
     case D3D12_FEATURE_D3D12_OPTIONS3: case D3D12_FEATURE_D3D12_OPTIONS4:
-    case D3D12_FEATURE_D3D12_OPTIONS6:
-    case D3D12_FEATURE_D3D12_OPTIONS7: case D3D12_FEATURE_D3D12_OPTIONS8:
+    case D3D12_FEATURE_D3D12_OPTIONS8:
     case D3D12_FEATURE_D3D12_OPTIONS10: case D3D12_FEATURE_D3D12_OPTIONS12:
     case D3D12_FEATURE_D3D12_OPTIONS13: case D3D12_FEATURE_D3D12_OPTIONS14:
     case D3D12_FEATURE_D3D12_OPTIONS15: case D3D12_FEATURE_D3D12_OPTIONS16:
@@ -21533,7 +21573,7 @@ __declspec(dllexport) HRESULT WINAPI MadeiraD3D12CreateDevice(IUnknown *adapter,
      * baseline is a documented limitation, not a conformance claim. Anything
      * above 11_0 is refused rather than quietly accepted. */
     if (min_feature_level > mad_fl_ceiling()) {   /* madeira-bcd: 12_1 with d3d12-fl-12-1 = 1 */
-        d3d12_log("[madeira-d3d12] feature level %#x refused; %s is the ceiling claimed (d3d12-fl-12-1 = 1 claims 12_1)\n",
+        d3d12_log("[madeira-d3d12] feature level %#x refused; %s is the ceiling claimed (d3d12-fl-12-1 = 1 claims 12_1, d3d12-fl-12-2 = 1 claims 12_2 as an experiment)\n",
                   min_feature_level, mad_fl_ceiling() == D3D_FEATURE_LEVEL_12_1 ? "12_1" : "12_0");
         return E_NOTIMPL;
     }
