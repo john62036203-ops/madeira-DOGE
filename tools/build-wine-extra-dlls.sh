@@ -156,6 +156,26 @@ if [ -n "$XI" ]; then
     # Old objects from an unpatched build must not satisfy make.
     for d in $XI; do rm -f "$B/dlls/$d/arm64ec-windows/$d.dll" "$B/dlls/$d"/arm64ec-windows/*.o; done
 fi
+# madeira-doge: the fourth exception. wintrust is rebuilt with
+# tools/patch-wine-wintrust-rfc3161.py: with MADEIRA_WINTRUST_RFC3161=1 a
+# signature is verified as of its RFC 3161 timestamp instead of the file's
+# creation time (God of War Ragnarok's PlayStation PC SDK check of PsPcSdk.dll,
+# whose certificate expired in 2025), and each verification is logged. Unset,
+# nothing changes. Its delay imports of cryptui and imagehlp become plain
+# imports for the reason given below. A failed patch or build keeps the shipped
+# copy. MADEIRA_WINTRUST_BUILD=0 skips it.
+WTR=0
+if [ "${MADEIRA_WINTRUST_BUILD:-1}" != 0 ] && [ -f "$R/wine/dlls/wintrust/softpub.c" ] && shipped cryptui && shipped imagehlp; then
+    if python3 "$R/tools/patch-wine-wintrust-rfc3161.py" "$R/wine/dlls/wintrust"; then
+        WTR=1
+        sed -i.bak -e '/^DELAYIMPORTS[[:space:]]*=/d' -e 's/^\(IMPORTS[[:space:]]*=.*\)$/\1 cryptui imagehlp/' "$R/wine/dlls/wintrust/Makefile.in" && rm -f "$R/wine/dlls/wintrust/Makefile.in.bak"
+        rm -f "$B/dlls/wintrust/arm64ec-windows/wintrust.dll" "$B/dlls/wintrust"/arm64ec-windows/*.o
+        targets="$targets dlls/wintrust/arm64ec-windows/wintrust.dll"
+    else
+        git -C "$R/wine" checkout -- dlls/wintrust/softpub.c dlls/wintrust/wintrust_main.c
+        echo "::warning::wintrust RFC 3161 patch did not apply; shipped wintrust.dll kept"
+    fi
+fi
 # Delay imports become plain imports. lld's ARM64EC delay-load stub is x64 code
 # inside .text (`lea rax, __imp_aux_X; jmp __tailMerge`), and the pool copy
 # Madeira runs ARM64EC code from relocates the delay IAT to the stub's POOL
@@ -181,6 +201,27 @@ make -C "$B" -k -j"$JOBS" $targets > "$B.build.log" 2>&1
 git -C "$R/wine" checkout -- dlls/msvcrt/main.c dlls/xinput1_3/main.c dlls/d2d1/dc_render_target.c
 git -C "$R/wine" checkout -- dlls/mfreadwrite/reader.c dlls/mfreadwrite/Makefile.in
 git -C "$R/wine" checkout -- dlls/windows.gaming.input/main.c dlls/windows.gaming.input/provider.c
+git -C "$R/wine" checkout -- dlls/wintrust/softpub.c dlls/wintrust/wintrust_main.c dlls/wintrust/Makefile.in
+if [ "$WTR" = 1 ]; then
+    f="$B/dlls/wintrust/arm64ec-windows/wintrust.dll"
+    if [ -f "$f" ]; then
+        cp "$f" "$SHIP/wintrust.dll.tmp"
+        "$MINGW/llvm-strip" "$SHIP/wintrust.dll.tmp"
+        python3 - "$SHIP/wintrust.dll.tmp" <<'PY'
+import struct, sys
+p = sys.argv[1]; d = open(p, 'rb').read()
+pe = struct.unpack_from('<I', d, 0x3c)[0]
+target = struct.unpack_from('<I', d, pe + 24 + 56)[0] + 0x10000
+if len(d) < target:
+    open(p, 'ab').write(b'\0' * (target - len(d)))
+PY
+        mv "$SHIP/wintrust.dll.tmp" "$SHIP/wintrust.dll"
+        echo "::notice::wintrust with RFC 3161 timestamps (MADEIRA_WINTRUST_RFC3161): shipped DLL replaced"
+    else
+        echo "::warning::wintrust did not build; shipped copy kept"
+        grep -m 10 "wintrust.*error\|error.*wintrust" "$B.build.log"
+    fi
+fi
 if [ "$WGI" = 1 ]; then
     f="$B/dlls/windows.gaming.input/arm64ec-windows/windows.gaming.input.dll"
     if [ -f "$f" ]; then
