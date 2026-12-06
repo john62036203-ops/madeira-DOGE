@@ -22660,6 +22660,20 @@ static int ios_swap_eligible( const void *base, size_t size, unsigned int vprot,
 }
 /* blocks/wide/broad: why a range is (not) eligible; the census counts by this. */
 static unsigned long ios_swap_fex_backed;   /* madeira-doge MADEIRA_SWAP_FEX */
+/* madeira-doge (2026-12-06; FINAL FANTASY VII REBIRTH, build 754, log 00:42): the thread that
+ * is, right now, placing a steered GUEST reservation in the emulator's band (the steer valve in
+ * NtAllocateVirtualMemory). Such a reservation is the game's memory, not the emulator's: the
+ * game keeps 48 x 512 MB heaps, up to 16 of them are steered there, and because broad never
+ * took a reservation in that band whole, their small commits stayed anonymous (1.6 GB committed
+ * in those heaps in all, 2.9 GB compressed, 0.1 fps at the footprint limit). 0 = none. */
+static volatile uintptr_t ios_swap_steer_thread;
+static unsigned long ios_swap_steer_taken;
+static int ios_swap_steered_now(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_SWAP_STEERED" ); on = !(e && e[0] == '0'); }   /* 0: steered reservations in the emulator's band are not backed whole, as before */
+    return on && ios_swap_steer_thread && ios_swap_steer_thread == (uintptr_t)pthread_self();
+}
 static int ios_swap_is_fexjit( uintptr_t b, size_t size )
 {
     uintptr_t e = b + size, rx = (uintptr_t)ios_jit_rx_base_global, rw = (uintptr_t)ios_jit_rw_base_global;
@@ -23116,7 +23130,17 @@ static int ios_swap_whole_resv( struct file_view *view, unsigned int vprot )
     if (view->size < ios_swap_min_eff()) { ios_swap_skip_bytes[IOS_SWK_SMALL] += view->size; return 0; }
     if (view->size > ios_swap_resv_max) { ios_swap_skip_bytes[IOS_SWK_BIG] += view->size; return 0; }
     if (ios_swap_is_fexjit( b, view->size ) || b + view->size > 0x7c00000000ULL)
-    { ios_swap_skip_bytes[IOS_SWK_FEXJIT] += view->size; return 0; }
+    {
+        uintptr_t rx = (uintptr_t)ios_jit_rx_base_global, rw = (uintptr_t)ios_jit_rw_base_global;
+        size_t ps = ios_jit_pool_size_global;
+        /* a steered guest reservation in the emulator's band (never the JIT pool) is taken whole */
+        if (!ios_swap_steered_now() || b < 0x7c00000000ULL ||
+            (ps && rx && b < rx + ps && b + view->size > rx) || (ps && rw && b < rw + ps && b + view->size > rw))
+        { ios_swap_skip_bytes[IOS_SWK_FEXJIT] += view->size; return 0; }
+        if (ios_swap_steer_taken++ < 4)
+            dprintf( 2, "[swap] madeira-doge: steered reservation %p+0x%lx in the emulator's band is taken whole"
+                        " (MADEIRA_SWAP_STEERED=0: left to the commit rules, as before)\n", view->base, (unsigned long)view->size );
+    }
     if (ios_swap_n && ios_swap_overlaps( view->base, view->size )) { ios_swap_skip_bytes[IOS_SWK_OVERLAP] += view->size; return 0; }
     if (ios_swap_churny( view->size ))   /* ml1258 */
     { ios_swap_churn_skips++; ios_swap_skip_bytes[IOS_SWK_CHURN] += view->size; return 0; }
@@ -31864,11 +31888,13 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
                     dprintf( 2, "[steer] madeira-doge: %llu MB of the emulator's band already hold steered reserves"
                                 " (limit %lld MB, MADEIRA_STEER_FEX_MAX_MB); 0x%lx bytes go to the second slot or the normal path\n",
                              (unsigned long long)(steer_fex_bytes >> 20), steer_fex_max, (unsigned long)want );
+                ios_swap_steer_thread = (uintptr_t)pthread_self();   /* madeira-doge: see ios_swap_steered_now */
                 sst = steer_fex_ok ? allocate_virtual_memory( ret, size_ptr, type, protect,
                                                               ios_steer_slot,
                                                               (ULONG_PTR)host_addr_space_limit,
                                                               0, 0 )
                                    : STATUS_NO_MEMORY;
+                ios_swap_steer_thread = 0;
                 /* ml171: 16GB is not enough. Surviving longer spawns more threads, so
                  * the reserve count went 27 -> 55 (28160MB) and BOTH the steer slot and
                  * furniture reported va-scan FAILED maxgap=0 before the NULL deref.
