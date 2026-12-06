@@ -25058,7 +25058,7 @@ static void ios_patch_rva_nocopy( void *base, size_t image_size, const UNICODE_S
     int n = 0;
 
     if (!spec || !*spec) return;
-    while (*p && n++ < 8)
+    while (*p && n++ < 32)   /* 8 until build 761; a call-site fix needs one entry per site */
     {
         char *e;
         unsigned char ob[64], nb[64];
