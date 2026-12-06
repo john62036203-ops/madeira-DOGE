@@ -9,6 +9,9 @@
 # Social SDK plugin), BCD 0.1.623's opt-ins, also shipped for every program here.
 # wer (madeira-doge): Age of Empires IV's RelicCardinal.exe imports wer.dll and stops with
 # c0000135 without it (2026-11-01 23:38 log); Wine's Windows Error Reporting stubs.
+# ntdsapi, tbs (madeira-doge): God of War Ragnarok needs Sony's PlayStation PC SDK Runtime, whose
+# PsPcSdk.dll imports NTDSAPI.dll and tbs.dll; without them it does not load and the game shows
+# "PlayStation(R) PC SDK Runtime is missing" and SCE_PSPC_ERROR_CANNOT_LOAD_DLL (2026-12-06 19:57 log).
 # dxva2 (madeira-doge; BCD's dxva2 opt-in, upstream #462's farm list, Playport's builtins):
 # DRAGON BALL Sparking! ZERO's exe imports DXVA2CreateDirect3DDeviceManager9 and stops with
 # c0000135 without it (2026-10-31 02:01 log); Fort Solis and Zenless Zone Zero do too. Configured the way
@@ -57,7 +60,8 @@ WANT="msvcr70 msvcr71 msvcr80 msvcr90 msvcr100 msvcr110 msvcrt20 msvcrt40 msvcir
       msauddecmft mp3dmod colorcnv resampledmo msvproc mferror
       winevulkan vulkan-1
       fwpuclnt gamingtcui qwave
-      dxva2 wer"
+      dxva2 wer
+      ntdsapi tbs"
 for n in $(seq 24 42); do WANT="$WANT d3dx9_$n"; done
 
 shipped() { ls "$SHIP" | tr 'A-Z' 'a-z' | grep -qx "$1.dll"; }
