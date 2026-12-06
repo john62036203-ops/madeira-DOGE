@@ -3493,6 +3493,36 @@ void ios_guest_reg_trace_report( const void *frame, const uint64_t *live, uint64
     for (t = count < 12 ? count : 12; t-- > 0; )
         ios_reg_trace_line( "tail", REG_TRACE_ENTRY( t ), t, 0 );
 
+    /* madeira-doge: env.MADEIRA_FEX_REG_TRACE_FAR = N prints the newest N exits
+     * whose target lies 64 MB or more from their source: calls from the game's
+     * x64 code into other modules and the returns, in order, with the argument
+     * registers. For code whose own flow is obfuscated (God of War Ragnarok's
+     * PlayStation PC SDK check: which system functions it calls before it gives up). */
+    {
+        const char *far_opt = getenv( "MADEIRA_FEX_REG_TRACE_FAR" );
+        uint64_t far_max = far_opt ? strtoull( far_opt, NULL, 0 ) : 0, far_n = 0, first = 0;
+        if (far_max > 100000) far_max = 100000;
+        if (far_max)
+        {
+            for (t = 0; t < count && far_n < far_max; t++)
+            {
+                const uint64_t *e = REG_TRACE_ENTRY( t );
+                if ((e[0] ^ e[1]) >> 26) { far_n++; first = t; }
+            }
+            dprintf( 2, "[reg-trace] far exits: %llu, oldest shown t-%llu of %llu\n",
+                     (unsigned long long)far_n, (unsigned long long)first, (unsigned long long)count );
+            for (t = first + 1; far_n && t-- > 0; )
+            {
+                const uint64_t *e = REG_TRACE_ENTRY( t );
+                if (!((e[0] ^ e[1]) >> 26)) continue;
+                dprintf( 2, "[reg-far] t-%llu %llx>%llx rax=%llx rcx=%llx rdx=%llx r8=%llx r9=%llx rsp=%llx\n",
+                         (unsigned long long)t, (unsigned long long)e[0], (unsigned long long)e[1],
+                         (unsigned long long)e[2], (unsigned long long)e[3], (unsigned long long)e[4],
+                         (unsigned long long)e[10], (unsigned long long)e[11], (unsigned long long)e[6] );
+            }
+        }
+    }
+
 #define REG_TRACE_ADD(x) do { uint64_t _v = (x); unsigned _j; for (_j = 0; _j < ntargets && targets[_j] != _v; _j++); \
         if (_v && _j == ntargets && ntargets < 12) targets[ntargets++] = _v; } while (0)
     while (find && *find)
