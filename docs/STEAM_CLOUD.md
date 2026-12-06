@@ -47,6 +47,10 @@ turns this off):
   starts when it finishes) or **Launch anyway**.
 - The check failed (no network, for example): **Try again** or **Launch
   anyway**.
+- Only the upload of this device's newer saves did not go through (Steam
+  answering Busy, for example): the game starts; the game's page says why
+  and the upload is tried again at the next check
+  (`env.MADEIRA_STEAM_CLOUD_UPLOAD_HOLD = 1` asks first, as for a failed check).
 - Saves wait for a choice: **Choose** opens the game's page, or **Launch
   anyway**.
 

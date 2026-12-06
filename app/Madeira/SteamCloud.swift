@@ -881,12 +881,16 @@ struct SteamCloudState: Equatable, Sendable {
     var lastUpload: Int?
     /// Why the last download or upload stopped, shown on the game's page.
     var problem: String?
+    /// madeira-doge: `problem` is an upload that did not go through. The comparison
+    /// before it was complete and found this device's saves to be the newer ones.
+    var problemIsUpload = false
 
     mutating func retryFailedCheck() {
         guard case .failed = phase else { return }
         phase = .ready
         checked = nil // cloudHold treats this as stale and requires a fresh audit.
         problem = nil
+        problemIsUpload = false
     }
 
     static func == (a: SteamCloudState, b: SteamCloudState) -> Bool {

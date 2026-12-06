@@ -741,7 +741,7 @@ final class SteamOwnedLibrary: ObservableObject {
     /// replaces is backed up first. Returns whether any file arrived.
     private func download(_ appID: Int, _ wanted: [SteamCloudEntry]) async -> Bool {
         guard Self.cloudEnabled, signedIn, !inSession, var state = cloud[appID], !wanted.isEmpty else { return false }
-        state.phase = .downloading(done: 0, of: wanted.count); state.problem = nil; cloud[appID] = state
+        state.phase = .downloading(done: 0, of: wanted.count); state.problem = nil; state.problemIsUpload = false; cloud[appID] = state
         let backup = Self.cloudBackup(appID).appendingPathComponent("device", isDirectory: true)
         var done = 0, backedUp = 0
         var settled: [String: String] = [:]
@@ -814,7 +814,7 @@ final class SteamOwnedLibrary: ObservableObject {
     /// confirms the cloud now holds them.
     private func upload(_ appID: Int, _ wanted: [SteamCloudEntry]) async -> Bool {
         guard Self.cloudEnabled, signedIn, !cloudBlocked, var state = cloud[appID], !wanted.isEmpty else { return false }
-        state.phase = .uploading(done: 0, of: wanted.count); state.problem = nil; cloud[appID] = state
+        state.phase = .uploading(done: 0, of: wanted.count); state.problem = nil; state.problemIsUpload = false; cloud[appID] = state
         var done = 0
         var batchID: UInt64 = 0
         func complete(_ ok: Bool) async {
@@ -903,6 +903,7 @@ final class SteamOwnedLibrary: ObservableObject {
             await complete(false)
             SteamLog.event("[steam-cloud] app=\(appID) upload failed after=\(done) reason=\(Self.reason(error))")
             state.problem = "Steam Cloud upload stopped: \(SteamSignIn.message(error)) This device's saves were not changed."
+            state.problemIsUpload = true
         }
         state.lastUpload = done; state.phase = .ready; cloud[appID] = state
         return done > 0
@@ -927,6 +928,9 @@ final class SteamOwnedLibrary: ObservableObject {
         case conflict(Int)
     }
     static var cloudPlayCheck: Bool { cloudEnabled && SteamSignIn.flag("MADEIRA_STEAM_CLOUD_PLAY_CHECK", default: true) }
+    /// madeira-doge: `env.MADEIRA_STEAM_CLOUD_UPLOAD_HOLD = 1` also asks before a game
+    /// starts when only the upload of this device's newer saves did not go through.
+    static var cloudUploadHold: Bool { SteamSignIn.flag("MADEIRA_STEAM_CLOUD_UPLOAD_HOLD", default: false) }
     private static let cloudFresh: TimeInterval = 600
     /// The game whose saves are being synced before it starts (the library says so).
     @Published private(set) var cloudWaitingFor: Int?
@@ -941,7 +945,12 @@ final class SteamOwnedLibrary: ObservableObject {
         case .failed(let message): return message == Self.cloudNoFolders ? nil : .unchecked(message)
         case .ready: break
         }
-        if let problem = state.problem { return .unchecked(problem) }
+        // madeira-doge: an upload that stopped (Steam answering Busy for hours, God of
+        // War's game.sav) does not hold the start: the comparison was complete, this
+        // device's saves are the newer ones and they were not changed. The game's page
+        // still shows why, and the upload is tried again at the next check.
+        // `env.MADEIRA_STEAM_CLOUD_UPLOAD_HOLD = 1` asks before starting, as before.
+        if let problem = state.problem, !state.problemIsUpload || Self.cloudUploadHold { return .unchecked(problem) }
         if !state.conflicts.isEmpty { return .conflict(state.conflicts.count) }
         if Date().timeIntervalSince(state.checked ?? .distantPast) > Self.cloudFresh { return .stale }
         return nil
@@ -953,8 +962,12 @@ final class SteamOwnedLibrary: ObservableObject {
         defer { cloudWaitingFor = nil }
         for _ in 0..<600 where cloudBusy.contains(appID) { try? await Task.sleep(nanoseconds: 200_000_000) }
         cloud[appID]?.problem = nil      // a transfer that stops again says so again
+        cloud[appID]?.problemIsUpload = false
         await syncCloud(appID)
         let hold = cloudHold(appID)
+        if hold == nil, cloud[appID]?.problemIsUpload == true {
+            SteamLog.event("[steam-cloud] app=\(appID) before-play: upload did not go through, starting with this device's saves")
+        }
         SteamLog.event("[steam-cloud] app=\(appID) before-play sync result=\(hold.map { "\($0)" } ?? "clear")")
         return hold == .stale ? nil : hold
     }
