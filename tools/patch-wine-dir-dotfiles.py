@@ -33,7 +33,7 @@ if "madeira_dir_dotfile" in src:
 
 helper = r'''/* madeira-doge: see tools/patch-wine-dir-dotfiles.py. Returns 1 when the name is
  * to be left out of the listing. */
-static int madeira_dir_dotfile( const char *name, const char *dir )
+static int madeira_dir_dotfile( const char *name, DIR *dir )
 {
     static int hide = -1, trace;
     static volatile int lines;
@@ -47,8 +47,14 @@ static int madeira_dir_dotfile( const char *name, const char *dir )
     }
     if ((hide || trace) && lines < 200)
     {
+        char where[1024];
+
         lines++;
-        dprintf( 2, "[dir-dot] %s \"%s\" in %s\n", hide ? "hidden" : "listed", name, dir );
+        where[0] = '?'; where[1] = 0;
+#ifdef F_GETPATH
+        if (dir && fcntl( dirfd( dir ), F_GETPATH, where ) == -1) { where[0] = '?'; where[1] = 0; }
+#endif
+        dprintf( 2, "[dir-dot] %s \"%s\" in %s\n", hide ? "hidden" : "listed", name, where );
     }
     return hide;
 }
@@ -65,9 +71,7 @@ a = '''        if (!strcmp( de->d_name, "." ) || !strcmp( de->d_name, ".." )) co
         if (!append_entry( data, de->d_name, NULL, mask )) goto done;
 '''
 b = '''        if (!strcmp( de->d_name, "." ) || !strcmp( de->d_name, ".." )) continue;
-#ifdef WINE_IOS
-        if (madeira_dir_dotfile( de->d_name, ios_dir_path[0] ? ios_dir_path : "." )) continue;
-#endif
+        if (madeira_dir_dotfile( de->d_name, dir )) continue;
         if (!append_entry( data, de->d_name, NULL, mask )) goto done;
 '''
 if src.count(a) != 1:
