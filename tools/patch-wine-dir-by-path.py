@@ -47,5 +47,23 @@ if src.count(a) != 1:
     print("patch-wine-dir-by-path: anchor moved: default", file=sys.stderr)
     sys.exit(1)
 src = src.replace(a, "        enabled = e && e[0] == '1';  /* madeira-doge: off unless asked for */\n")
+# madeira-doge: name the entry whose stat failed, and why (MADEIRA_FILE_TRACE=1).
+a = """#ifdef WINE_IOS
+        ios_dir_gone++;
+#endif
+"""
+if src.count(a) != 1:
+    print("patch-wine-dir-by-path: anchor moved: gone", file=sys.stderr)
+    sys.exit(1)
+src = src.replace(a, """#ifdef WINE_IOS
+        {
+            int gone_errno = errno;
+            const char *t = getenv( "MADEIRA_FILE_TRACE" );
+            if (t && t[0] == '1' && ios_dir_gone < 50)
+                dprintf( 2, "[dir-gone] errno=%d (%s) path=%s\\n", gone_errno, strerror( gone_errno ), path );
+        }
+        ios_dir_gone++;
+#endif
+""")
 open(path, "w").write(src)
 print("patch-wine-dir-by-path: applied (env.MADEIRA_DIR_BY_PATH = 1 turns it on)")
