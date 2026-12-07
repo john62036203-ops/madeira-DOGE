@@ -396,6 +396,12 @@ jobs:
       - name: Patch wine with the guest file trace
         run: python3 tools/patch-wine-file-trace.py wine/dlls/ntdll/unix/file.c
 
+      # madeira-doge: env.MADEIRA_DIR_HIDE_DOTFILES = 1 leaves host dot files
+      # (.DS_Store and the like) out of directory listings; off by default
+      # (God of War Ragnarok's PlayStation SDK folder scan).
+      - name: Patch wine with the dot-file listing option
+        run: python3 tools/patch-wine-dir-dotfiles.py wine/dlls/ntdll/unix/file.c
+
       # madeira-doge: \??\GLOBALROOT\??\C:\... opens as \??\C:\... (Age of
       # Empires IV's Aegis reads its own exe through that name; Wine answered
       # c000003a and the protection declined every fake instruction).
