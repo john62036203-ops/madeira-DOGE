@@ -11158,6 +11158,25 @@ static HRESULT STDMETHODCALLTYPE device_QI(ID3D12Device *This, REFIID riid, void
         *out = This;
         return S_OK;
     }
+    /* madeira-doge: env.MADEIRA_D3D12_DEVICE9 = 1 also answers ID3D12Device9.
+     * God of War Ragnarok creates its device as Device9 and reports
+     * "Insufficient VRAM or required D3D12 features not supported" on
+     * E_NOINTERFACE. CreateCommandQueue1 is implemented; the shader cache
+     * session calls stay stubs. Off by default. */
+    if (out && riid && IsEqualGUID(riid, &IID_ID3D12Device9)) {
+        static LONG dev9 = -1;
+        if (dev9 < 0) {
+            char v[8];
+            DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_DEVICE9", v, sizeof v);
+            dev9 = (n > 0 && n < sizeof v && v[0] == '1');
+            if (dev9) d3d12_log("[madeira-d3d12] madeira-doge: ID3D12Device9 answered (MADEIRA_D3D12_DEVICE9)\n");
+        }
+        if (dev9) {
+            InterlockedIncrement(&((struct mad_obj *)This)->refs);
+            *out = This;
+            return S_OK;
+        }
+    }
     hr = mad_qi((struct mad_obj *)This, riid, out, 0);
     if (hr == E_NOINTERFACE && riid) {
         /* Name the interface the engine wanted, once each: ID3D12Device1..N,
