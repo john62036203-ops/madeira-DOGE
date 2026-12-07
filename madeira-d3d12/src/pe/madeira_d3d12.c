@@ -17196,10 +17196,115 @@ static void mad_sc_ram_put(const UINT64 key[2], const unsigned char *blob, SIZE_
     ReleaseSRWLockExclusive(&g_sc_ram_lock);
     free(copy);
 }
+/* madeira-doge: SHADER PACK (madeira.cfg shader-pack = 1, opt-in, default 0).
+ *
+ * The cache keeps one file per entry, and a hit that is not in the shader-ram-mb
+ * table opens, sizes, reads and closes its file through Wine. God of War
+ * Ragnarok creates every pipeline at each launch ("Compiling shaders", ~243,000
+ * graphics pipelines, ~485,000 stage requests) and counts on the driver's cache
+ * to make that quick: build 784, 2026-12-08, 356,842 hits and 158 misses still
+ * spent 669 s inside the cache (1.9 ms a request with 170 MB of entries held in
+ * memory, 3.9 ms with the default 48 MB).
+ *
+ * With this on the entries also live in ONE file, shaders.pack, next to an
+ * index, shaders.idx (32 bytes an entry: key, offset, size), both in the cache
+ * directory of this identity. The index is read once; a hit is then one
+ * positioned read on a handle that stays open, served by the system's file
+ * cache, so nothing is held in the process. An entry found only as its own file
+ * is copied into the pack on that first hit (the file stays); new conversions
+ * are appended as well as stored the old way. The pack is only ever appended
+ * to; an index record that points past its end is ignored. */
+struct mad_sc_pk { UINT64 k0, k1, off; UINT32 size, used; };
+enum { MAD_SC_PK_SLOTS = 262144 };
+static struct mad_sc_pk *g_sc_pk; static SRWLOCK g_sc_pk_lock = SRWLOCK_INIT;
+static HANDLE g_sc_pk_data = INVALID_HANDLE_VALUE, g_sc_pk_idx = INVALID_HANDLE_VALUE;
+static UINT64 g_sc_pk_end, g_sc_pk_idx_end; static LONG g_sc_pk_n, g_sc_pk_hits, g_sc_pk_adds; static int g_sc_pk_on = -1;
+static struct mad_sc_pk *mad_sc_pk_slot(UINT64 k0, UINT64 k1) {
+    SIZE_T i, n;
+    for (i = (SIZE_T)(k1 & (MAD_SC_PK_SLOTS - 1)), n = 0; n < MAD_SC_PK_SLOTS; i = (i + 1) & (MAD_SC_PK_SLOTS - 1), n++)
+        if (!g_sc_pk[i].used || (g_sc_pk[i].k0 == k0 && g_sc_pk[i].k1 == k1)) return &g_sc_pk[i];
+    return NULL;
+}
+static BOOL mad_sc_pk_io(HANDLE f, UINT64 off, void *buf, DWORD n, int write) {
+    OVERLAPPED ov; DWORD done = 0;
+    memset(&ov, 0, sizeof ov); ov.Offset = (DWORD)off; ov.OffsetHigh = (DWORD)(off >> 32);
+    return (write ? WriteFile(f, buf, n, &done, &ov) : ReadFile(f, buf, n, &done, &ov)) && done == n;
+}
+static int mad_sc_pk_init(void) {   /* returns 1 when the pack is in use */
+    if (g_sc_pk_on >= 0) return g_sc_pk_on;
+    AcquireSRWLockExclusive(&g_sc_pk_lock);
+    if (g_sc_pk_on < 0) {
+        int on = 0;
+        if (mad_cfg_int_pe("shader-pack", 0) && g_sc_dir[0] && (g_sc_pk = calloc(MAD_SC_PK_SLOTS, sizeof *g_sc_pk))) {
+            WCHAR path[MAX_PATH]; LARGE_INTEGER sz; UINT64 k, nrec, bad = 0;
+            _snwprintf(path, MAX_PATH, L"%ls\\shaders.pack", g_sc_dir);
+            g_sc_pk_data = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+            _snwprintf(path, MAX_PATH, L"%ls\\shaders.idx", g_sc_dir);
+            g_sc_pk_idx = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+            if (g_sc_pk_data != INVALID_HANDLE_VALUE && g_sc_pk_idx != INVALID_HANDLE_VALUE &&
+                GetFileSizeEx(g_sc_pk_data, &sz)) {
+                g_sc_pk_end = (UINT64)sz.QuadPart;
+                if (GetFileSizeEx(g_sc_pk_idx, &sz) && sz.QuadPart >= 32) {
+                    UINT64 *rec; nrec = (UINT64)sz.QuadPart / 32;
+                    if (nrec > MAD_SC_PK_SLOTS / 2) nrec = MAD_SC_PK_SLOTS / 2;
+                    rec = malloc((SIZE_T)nrec * 32);
+                    if (rec && mad_sc_pk_io(g_sc_pk_idx, 0, rec, (DWORD)(nrec * 32), 0)) {
+                        for (k = 0; k < nrec; k++) {
+                            UINT64 k0 = rec[k * 4], k1 = rec[k * 4 + 1], off = rec[k * 4 + 2], size = rec[k * 4 + 3];
+                            struct mad_sc_pk *e;
+                            if (!size || size > (256u << 20) || off + size > g_sc_pk_end) { bad++; continue; }
+                            e = mad_sc_pk_slot(k0, k1);
+                            if (e && !e->used) { e->k0 = k0; e->k1 = k1; e->off = off; e->size = (UINT32)size; e->used = 1; g_sc_pk_n++; }
+                        }
+                    }
+                    free(rec);
+                    g_sc_pk_idx_end = nrec * 32;
+                }
+                on = 1;
+                d3d12_log("[madeira-d3d12] madeira-doge shader pack ON: %ld entries, %llu MB (madeira.cfg shader-pack); %llu index records ignored\n",
+                          g_sc_pk_n, (unsigned long long)(g_sc_pk_end >> 20), (unsigned long long)bad);
+            } else d3d12_log("[madeira-d3d12] madeira-doge shader pack: could not open its files (error %lu); the cache works as before\n", GetLastError());
+        }
+        g_sc_pk_on = on;
+    }
+    ReleaseSRWLockExclusive(&g_sc_pk_lock);
+    return g_sc_pk_on;
+}
+static int mad_sc_pk_get(const UINT64 key[2], unsigned char **blob_out, SIZE_T *size_out) {
+    struct mad_sc_pk *e; UINT64 off = 0; UINT32 size = 0; unsigned char *blob; LONG n;
+    if (!mad_sc_pk_init()) return 0;
+    AcquireSRWLockShared(&g_sc_pk_lock);
+    e = mad_sc_pk_slot(key[0], key[1]);
+    if (e && e->used) { off = e->off; size = e->size; }
+    ReleaseSRWLockShared(&g_sc_pk_lock);
+    if (!size || !(blob = malloc(size))) return 0;
+    if (!mad_sc_pk_io(g_sc_pk_data, off, blob, size, 0)) { free(blob); return 0; }
+    *blob_out = blob; *size_out = size;
+    n = InterlockedIncrement(&g_sc_pk_hits);
+    if ((n % 50000) == 0) d3d12_log("[madeira-d3d12] madeira-doge shader pack: %ld reads served, %ld entries (%ld added this run), %llu MB\n",
+                                    n, g_sc_pk_n, g_sc_pk_adds, (unsigned long long)(g_sc_pk_end >> 20));
+    return 1;
+}
+static void mad_sc_pk_add(const UINT64 key[2], const unsigned char *blob, SIZE_T size) {
+    struct mad_sc_pk *e; UINT64 rec[4];
+    if (!mad_sc_pk_init() || !size || size > (256u << 20)) return;
+    AcquireSRWLockExclusive(&g_sc_pk_lock);
+    e = mad_sc_pk_slot(key[0], key[1]);
+    if (e && !e->used && g_sc_pk_n < MAD_SC_PK_SLOTS / 2 &&
+        mad_sc_pk_io(g_sc_pk_data, g_sc_pk_end, (void *)blob, (DWORD)size, 1)) {
+        rec[0] = key[0]; rec[1] = key[1]; rec[2] = g_sc_pk_end; rec[3] = size;
+        e->k0 = key[0]; e->k1 = key[1]; e->off = g_sc_pk_end; e->size = (UINT32)size; e->used = 1;
+        g_sc_pk_end += size; g_sc_pk_n++; g_sc_pk_adds++;
+        if (mad_sc_pk_io(g_sc_pk_idx, g_sc_pk_idx_end, rec, sizeof rec, 1)) g_sc_pk_idx_end += sizeof rec;
+    }
+    ReleaseSRWLockExclusive(&g_sc_pk_lock);
+}
 static int mad_sc_read_file_disk(const UINT64 key[2], unsigned char **blob_out, SIZE_T *size_out);
 static int mad_sc_read_file(const UINT64 key[2], unsigned char **blob_out, SIZE_T *size_out) {
     if (mad_sc_ram_get(key, blob_out, size_out)) return 1;
+    if (mad_sc_pk_get(key, blob_out, size_out)) return 1;   /* madeira-doge: shader-pack */
     if (!mad_sc_read_file_disk(key, blob_out, size_out)) return 0;
+    mad_sc_pk_add(key, *blob_out, *size_out);               /* found the old way: next time it comes from the pack */
     mad_sc_ram_put(key, *blob_out, *size_out);
     return 1;
 }
@@ -17341,6 +17446,7 @@ static unsigned char *mad_sc_build_blob(const struct madeira_ir_convert_args *a,
 }
 static void mad_sc_write_file(const UINT64 key[2], const unsigned char *blob, SIZE_T total) {
     WCHAR path[MAX_PATH], tmp[MAX_PATH]; HANDLE f; DWORD put;
+    mad_sc_pk_add(key, blob, total);   /* madeira-doge: shader-pack */
     mad_sc_path(key, path, 1);
     _snwprintf(tmp, MAX_PATH, L"%ls.%lx.tmp", path, GetCurrentThreadId());
     f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
