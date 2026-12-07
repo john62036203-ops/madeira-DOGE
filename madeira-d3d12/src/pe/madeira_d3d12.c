@@ -17621,6 +17621,26 @@ static void mad_libshare_add(UINT64 k0, UINT64 k1, obj_handle_t lib, obj_handle_
     ReleaseSRWLockExclusive(&g_libshare_lock);
 }
 
+/* madeira-doge: SHARED TESSELLATION LIBRARIES (madeira.cfg pso-share-tess-libs = 1,
+ * opt-in, default 0). pso-share-libs leaves out a DXIL tessellation conversion
+ * (lib_only: vertex, hull and domain of a hull pipeline), whose result is the
+ * library and not a function, so each such pipeline made three libraries of its
+ * own. God of War Ragnarok (build 784, 2026-12-08, in game): 11,961 tessellation
+ * pipelines, "shader libraries created: 38276, 1585 MB of metallib", with the
+ * footprint at its limit (5.9 GB, 2.9 GB of it compressed) and the frame rate
+ * held down by paging. With this on, identical tessellation libraries (same
+ * bytes, same entry name) share one MTLLibrary, kept in the pso-share-libs
+ * table under a key of their own. A library is immutable; the pipeline
+ * specialises its functions when it is built. */
+#define MAD_LIBSHARE_TESS_TAG 0x7465737374657373ull
+static LONG g_tessshare_hits, g_tessshare_made; static LONG64 g_tessshare_saved;
+static int mad_tessshare_on(void) {
+    static int on = -1;
+    if (on < 0) { on = (mad_libshare_on() && mad_cfg_int_pe("pso-share-tess-libs", 0)) ? 1 : 0;
+                  if (on) d3d12_log("[madeira-d3d12] madeira-doge: identical tessellation libraries are shared (madeira.cfg pso-share-tess-libs)\n"); }
+    return on;
+}
+
 /* madeira-doge: pso-lazy-libs, one distinct converted library (see mad_pso_lazy_libs_on). */
 struct mad_deflib {
     UINT64 k0, k1; LONG refs; struct mad_deflib *next;
@@ -18194,6 +18214,21 @@ static obj_handle_t mad_convert_stage_opts(struct mad_device *d, struct mad_root
         free(buf);
         return fn;
     }
+    if (o && o->lib_only && mad_tessshare_on()) {   /* madeira-doge: pso-share-tess-libs */
+        obj_handle_t slib = 0, sfn = 0;
+        if (mad_libshare_find(share_k0 ^ MAD_LIBSHARE_TESS_TAG, share_k1, &slib, &sfn)) {
+            LONG n = InterlockedIncrement(&g_tessshare_hits);
+            LONG64 saved = InterlockedExchangeAdd64(&g_tessshare_saved, (LONG64)a.ret_len) + (LONG64)a.ret_len;
+            NSObject_release(sfn);   /* the entry holds the library in both fields; one reference goes to *lib_out */
+            if (n == 1 || (n % 2000) == 0)
+                d3d12_log("[madeira-d3d12] madeira-doge shared tessellation libraries: %ld reuses, %ld distinct, %lld MB of metallib not handed to Metal again\n",
+                          n, g_tessshare_made, (long long)(saved >> 20));
+            if (o->name_out && o->name_cap) snprintf(o->name_out, o->name_cap, "%s", name);
+            *lib_out = slib;
+            free(buf);
+            return slib;
+        }
+    }
     if (o && o->defer_out && !o->lib_only && !o->obj_only_out && mad_pso_lazy_libs_on()) {   /* madeira-doge: pso-lazy-libs */
         static LONG said;
         snprintf(g_last_entry, sizeof g_last_entry, "%s", name);
@@ -18222,6 +18257,10 @@ static obj_handle_t mad_convert_stage_opts(struct mad_device *d, struct mad_root
         d3d12_log("[madeira-d3d12] %s converted at runtime: %u bytes of DXIL -> %u bytes of metallib, entry '%s'\n",
                   tag, (unsigned)dxil_len, (unsigned)a.ret_len, name);
         if (o->name_out && o->name_cap) snprintf(o->name_out, o->name_cap, "%s", name);
+        if (mad_tessshare_on()) {   /* madeira-doge: pso-share-tess-libs; the table keeps its own references */
+            mad_libshare_add(share_k0 ^ MAD_LIBSHARE_TESS_TAG, share_k1, lib, lib);
+            InterlockedIncrement(&g_tessshare_made);
+        }
         *lib_out = lib;
         free(buf);
         return lib;
