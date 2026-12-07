@@ -11489,7 +11489,23 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
                       mad_ultimate_caps() ? "claimed (d3d12-ultimate-caps)" : "all zero");
         return S_OK;
     }
-    case D3D12_FEATURE_D3D12_OPTIONS2:
+    case D3D12_FEATURE_D3D12_OPTIONS2: {
+        /* madeira-doge: game config key d3d12-depth-bounds = 1 reports
+         * DepthBoundsTestSupported. Metal has no depth bounds test, so this is
+         * what the game is TOLD, not new capability: OMSetDepthBounds stays a
+         * no-op and a pipeline's DepthBoundsTestEnable is ignored. God of War
+         * Ragnarok lists it under "Required Feature Support" and rejects the
+         * device without it. Off by default. */
+        D3D12_FEATURE_DATA_D3D12_OPTIONS2 *o2 = data;
+        static int dbt = -1;
+        memset(data, 0, size);
+        if (dbt < 0) {
+            dbt = mad_cfg_int_pe("d3d12-depth-bounds", 0) ? 1 : 0;
+            if (dbt) d3d12_log("[madeira-d3d12] madeira-doge: D3D12_OPTIONS2 override: DepthBoundsTestSupported reported, the test itself is not performed\n");
+        }
+        if (dbt && size >= sizeof *o2) o2->DepthBoundsTestSupported = TRUE;
+        return S_OK;
+    }
     case D3D12_FEATURE_D3D12_OPTIONS3: case D3D12_FEATURE_D3D12_OPTIONS4:
     case D3D12_FEATURE_D3D12_OPTIONS8:
     case D3D12_FEATURE_D3D12_OPTIONS10: case D3D12_FEATURE_D3D12_OPTIONS12:
