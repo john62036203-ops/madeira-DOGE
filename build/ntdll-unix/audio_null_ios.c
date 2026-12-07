@@ -363,6 +363,12 @@ struct ios_stream {
     _Atomic uint32_t st_cbs;       /* render passes that mixed this stream */
     _Atomic uint32_t st_short_cbs; /* passes that ran short */
     _Atomic uint32_t st_cb_max;    /* largest render pass, device frames */
+    /* madeira-doge MADEIRA_AUDIO_CATCHUP (see ios_release_render_buffer) */
+    _Atomic uint64_t catch_dropped;  /* frames the client wrote that were dropped to catch up */
+    uint64_t catch_seen;             /* st_short already accounted for (client thread only) */
+    uint64_t catch_left;             /* frames still to drop in the running catch-up */
+    uint64_t catch_last_ns;          /* time of the client's previous write */
+    uint64_t catch_n, catch_frames;  /* catch-ups done, frames dropped in all */
     /* madeira-bcd MADEIRA_AUDIO_RESUME: mach time up to which ios_stream_drain has
      * played this stream's ring by the clock while iOS held the endpoint stopped. */
     uint64_t drain_mach;
@@ -1564,11 +1570,13 @@ static NTSTATUS ios_timer_loop(void *args) {
                 if (resig_ms) fprintf(stderr, "[ios_audio] re-signal every %d ms while the ring is short (MADEIRA_AUDIO_RESIGNAL_MS)\n", resig_ms);
             }
             resig_ns = resig_ms ? (uint64_t)resig_ms * 1000000ull : 10000000ull;
-            if (wr != sig_wr) unanswered = 0;
-            if (wr != sig_wr || now - sig_ns >= (unanswered >= (resig_ms ? 100u : 2u) ? 10000000ull : resig_ns)) {
-                if (wr == sig_wr) unanswered++;
+            /* madeira-doge MADEIRA_AUDIO_CATCHUP: a write that was dropped is an answer too */
+            uint64_t ans = wr + atomic_load_explicit(&s->catch_dropped, memory_order_relaxed);
+            if (ans != sig_wr) unanswered = 0;
+            if (ans != sig_wr || now - sig_ns >= (unanswered >= (resig_ms ? 100u : 2u) ? 10000000ull : resig_ns)) {
+                if (ans == sig_wr) unanswered++;
                 NtSetEvent(s->event, NULL);
-                sig_wr = wr;
+                sig_wr = ans;
                 sig_ns = now;
                 wakes++;
             }
@@ -1675,14 +1683,57 @@ static NTSTATUS ios_release_render_buffer(void *args) {
         uint64_t wr = atomic_load_explicit(&s->write_pos, memory_order_relaxed);
         UINT32 i = 0;
         if (n > s->pending_frames) n = s->pending_frames;
+        UINT32 skip = 0;
         if (p->flags & 0x2 /* AUDCLNT_BUFFERFLAGS_SILENT */)
             memset(s->render_scratch, 0, (size_t)n * fb);
+        /* madeira-doge MADEIRA_AUDIO_CATCHUP = 1 (opt-in, off by default). When the
+         * whole process stalls, the client's audio thread stalls with it: the
+         * device plays silence, and the client then carries on from where it
+         * stopped, so its sound is late by the length of the stall from then on
+         * while the picture has caught up with the clock. God of War (2018,
+         * build 784, 2026-12-07): 721.2 s of audio written in 730.3 s, in thirteen
+         * ~1 s holes -- "the picture comes first, the sound later". With this on,
+         * once the device has been short of 100 ms or more, that many of the
+         * client's next frames are dropped instead of played (a skip as long as
+         * the hole), which puts the sound back on the clock. A client silent for
+         * over 3 s (paused, not stalled) is left alone. */
+        {
+            static int catchup = -1;
+            if (catchup < 0) {
+                const char *e = getenv("MADEIRA_AUDIO_CATCHUP");
+                catchup = e && e[0] == '1';
+                if (catchup) fprintf(stderr, "[ios_audio] madeira-doge MADEIRA_AUDIO_CATCHUP: frames the device missed are dropped from what the client writes next\n");
+            }
+            if (catchup && s->sample_rate) {
+                uint64_t now_ns = mach_to_ns(mach_absolute_time());
+                uint64_t sh = atomic_load_explicit(&s->st_short, memory_order_relaxed);
+                if (!s->catch_last_ns || now_ns - s->catch_last_ns > 3000000000ull) {
+                    s->catch_seen = sh; s->catch_left = 0;     /* first write, or a pause */
+                } else if (!s->catch_left && sh - s->catch_seen >= s->sample_rate / 10) {
+                    s->catch_left = sh - s->catch_seen;
+                    s->catch_n++;
+                    if (s->catch_n <= 20 || !(s->catch_n % 50))
+                        fprintf(stderr, "[ios_audio] madeira-doge catch-up #%llu stream=%p: device was short %.0f ms, dropping that much (%.1f s dropped so far)\n",
+                                (unsigned long long)s->catch_n, (void *)s, (double)s->catch_left * 1000.0 / s->sample_rate,
+                                (double)s->catch_frames / s->sample_rate);
+                }
+                s->catch_last_ns = now_ns;
+                if (s->catch_left) {
+                    skip = n < s->catch_left ? n : (UINT32)s->catch_left;
+                    s->catch_left -= skip; s->catch_frames += skip;
+                    atomic_fetch_add_explicit(&s->catch_dropped, skip, memory_order_relaxed);
+                    /* what the device missed while we were dropping is not owed again */
+                    if (!s->catch_left) s->catch_seen = atomic_load_explicit(&s->st_short, memory_order_relaxed);
+                }
+            }
+        }
+        n -= skip;
         while (i < n) {
             UINT32 idx = (UINT32)((wr + i) % cap);
             UINT32 chunk = cap - idx;
             if (chunk > n - i) chunk = n - i;
             memcpy(s->ring + (size_t)idx * fb,
-                   s->render_scratch + (size_t)i * fb, (size_t)chunk * fb);
+                   s->render_scratch + (size_t)(skip + i) * fb, (size_t)chunk * fb);
             i += chunk;
         }
         /* ml1065: what is the game actually handing us? A run has had constant
