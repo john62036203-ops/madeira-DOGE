@@ -1194,8 +1194,15 @@ struct mad_pso {
      * buffer view at draw time) but a Metal vertex descriptor must. The base
      * pipeline assumes the tightest stride; when a draw binds a different one
      * the pipeline is rebuilt with the real strides and cached here. */
-    struct WMTRenderPipelineInfo rp; struct WMTVertexDescriptorInfo vd; int has_vd;
-    struct { UINT strides[16]; obj_handle_t rps; } var[8]; unsigned nvar;
+    /* madeira-doge (2026-12-08): vd, var and blend are no longer held inside every
+     * pipeline. God of War Ragnarok creates ~265,000 pipelines at each launch and
+     * draws with ~1,300 of them; this struct was ~3.1 KB (1000 B of vertex
+     * descriptor, 576 B of stride variants, 400 B of blend text), all of it
+     * counted in the footprint, compressed or not. vd and blend now point at one
+     * shared copy per distinct content (mad_intern, never freed); var is
+     * allocated when the first stride variant is built. */
+    struct WMTRenderPipelineInfo rp; const struct WMTVertexDescriptorInfo *vd; int has_vd;
+    struct mad_pso_var { UINT strides[16]; obj_handle_t rps; } *var; unsigned nvar;
     struct { UINT slot, off; } u10[4]; unsigned nu10;   /* madeira-doge: elements read from an unpacked stream at Metal buffer 22 + k */
     CRITICAL_SECTION var_lock;
     obj_handle_t device_handle;
@@ -1206,7 +1213,7 @@ struct mad_pso {
     SRWLOCK rlock;                 /* madeira-bcd: serialises this pipeline's lazy build (zero = SRWLOCK_INIT) */
     volatile LONG async_q;         /* madeira-doge pso-async (BCD 0.1.634): handed to the background builders */
     char vs_name[64], ps_name[64];                  /* ml879: for the draw dump */
-    char blend[400];                                /* ml1106/ml1107: every RT's blend state for the draw dump */
+    const char *blend;                              /* ml1106/ml1107: every RT's blend state for the draw dump; interned, NULL when unset */
     UINT root_off[MAD_ROOT_PARAM_MAX]; int has_root_off; /* ml882: offsets from the converter's reflection */
     UINT static_off; int has_static_off;                  /* ml923: the implicit static-sampler table slot */
     int gs_emu;                                     /* ml927: a geometry-shader pipeline through the converter's mesh emulation;
@@ -3561,7 +3568,7 @@ static void mad_trace_draw(struct mad_exec *e) {
     if (g_trace_ps_n++ >= 256) return;
     n = snprintf(line, sizeof line, "[trace-ps] enc#%u draw %d vs '%s' ps '%s' vb0 off %llu st=%u/func%u/ref%u blend='%s'", e->renc_seq, g_trace_ps_n,
                  e->pso->vs_name, e->pso->ps_name, (unsigned long long)(e->vb[0].res ? e->vb[0].off : 0ull),
-                 e->pso->dbg_senable, e->pso->dbg_sfunc, (unsigned)e->stencil_ref, e->pso->blend[0] ? e->pso->blend : "-");
+                 e->pso->dbg_senable, e->pso->dbg_sfunc, (unsigned)e->stencil_ref, (e->pso->blend && e->pso->blend[0]) ? e->pso->blend : "-");
     for (k = 0; k < e->pso->ps_nair && n < (int)sizeof line - 200; k++) {
         const struct madeira_ir_air_range *rg = &e->pso->ps_air[k]; struct mad_descriptor de; UINT64 direct = 0; const char *why = "?";
         struct mad_resource *r; int xv = -1; struct mad_smpdesc sd;
@@ -6359,7 +6366,7 @@ static obj_handle_t mad_pso_realize(struct mad_pso *p) {
         {   /* madeira-doge: pso-archive -- looked up in (and maybe added to) the persistent pipeline archive */
             struct WMTRenderPipelineInfo rpx = p->rp; UINT64 pk = 0; int padd = 0;
             int held = mad_parch_prepare(p, &rpx, &pk, &padd);
-            obj_handle_t built = mad_new_render_pipeline(p->device_handle, &rpx, p->has_vd ? &p->vd : NULL, &err, p->vs_name);   /* dual-source-drop */
+            obj_handle_t built = mad_new_render_pipeline(p->device_handle, &rpx, (p->has_vd && p->vd) ? p->vd : NULL, &err, p->vs_name);   /* dual-source-drop */
             if (built) { MemoryBarrier(); p->rps = built; }   /* pso-async: draws on other threads read rps without the lock */
             if (held) mad_parch_done(pk, padd, built != 0);
         }
@@ -6619,6 +6626,25 @@ static void mad_prebuild_lists(UINT count, ID3D12CommandList *const *lists) {
 }
 
 /* ml878: pipeline variant for the strides a draw actually binds. */
+/* madeira-doge: one shared, never-freed copy per distinct content (see struct mad_pso). */
+struct mad_intern_e { UINT64 h; SIZE_T len; void *data; };
+static struct mad_intern_e g_intern[8192]; static SRWLOCK g_intern_lock = SRWLOCK_INIT; static LONG g_intern_n;
+static const void *mad_intern(const void *data, SIZE_T len) {
+    const unsigned char *c = data; UINT64 h = 0xcbf29ce484222325ull; SIZE_T i, n; void *out = NULL;
+    for (i = 0; i < len; i++) h = (h ^ c[i]) * 0x100000001b3ull;
+    AcquireSRWLockExclusive(&g_intern_lock);
+    for (i = (SIZE_T)(h & 8191), n = 0; n < 8192; i = (i + 1) & 8191, n++) {
+        struct mad_intern_e *e = &g_intern[i];
+        if (!e->data) {
+            if (g_intern_n < 6000 && (e->data = malloc(len ? len : 1))) { memcpy(e->data, data, len); e->h = h; e->len = len; g_intern_n++; out = e->data; }
+            break;
+        }
+        if (e->h == h && e->len == len && !memcmp(e->data, data, len)) { out = e->data; break; }
+    }
+    ReleaseSRWLockExclusive(&g_intern_lock);
+    if (!out && (out = malloc(len ? len : 1))) memcpy(out, data, len);   /* table full: a private copy, kept */
+    return out;
+}
 static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16]) {
     unsigned k, i; obj_handle_t err = 0, rps;
     struct WMTVertexDescriptorInfo vd;
@@ -6629,7 +6655,8 @@ static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16
     for (k = 0; k < p->nvar; k++) if (!memcmp(p->var[k].strides, strides, sizeof p->var[k].strides)) {
         rps = p->var[k].rps; LeaveCriticalSection(&p->var_lock); return rps;
     }
-    vd = p->vd;
+    if (!p->vd) { LeaveCriticalSection(&p->var_lock); return p->rps; }
+    vd = *p->vd;
     for (i = 0; i < 16; i++) if (p->vb_mask & (1u << i)) {
         if (strides[i] == 0) {
             /* ml904: constant step -- one element for every vertex. Metal's
@@ -6653,6 +6680,7 @@ static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16
                                   strides[0], p->vb_stride[0], strides[1]);
         LeaveCriticalSection(&p->var_lock); return p->rps;
     }
+    if (!p->var && !(p->var = calloc(8, sizeof *p->var))) { LeaveCriticalSection(&p->var_lock); return rps; }   /* not cached; the variant stays alive */
     if (p->nvar < 8) { memcpy(p->var[p->nvar].strides, strides, sizeof p->var[0].strides); p->var[p->nvar].rps = rps; p->nvar++; }
     else { NSObject_release(p->var[0].rps); memmove(&p->var[0], &p->var[1], sizeof p->var[0] * 7);
            memcpy(p->var[7].strides, strides, sizeof p->var[0].strides); p->var[7].rps = rps; }
@@ -8498,7 +8526,7 @@ tess_go:
                       e->has_vp ? e->vp.TopLeftX : -1.0f, e->has_vp ? e->vp.TopLeftY : -1.0f, e->has_vp ? e->vp.Width : 0.0f, e->has_vp ? e->vp.Height : 0.0f,
                       e->has_vp ? e->vp.MinDepth : 0.0f, e->has_vp ? e->vp.MaxDepth : 0.0f,
                       e->has_sc ? "" : "none", e->has_sc ? (long)e->sc.left : 0L, e->has_sc ? (long)e->sc.top : 0L, e->has_sc ? (long)e->sc.right : 0L, e->has_sc ? (long)e->sc.bottom : 0L);
-        if (e->pso->blend[0]) n += snprintf(line + n, sizeof(line) - n, " blend='%s'", e->pso->blend);   /* ml1106 */
+        if (e->pso->blend && e->pso->blend[0]) n += snprintf(line + n, sizeof(line) - n, " blend='%s'", e->pso->blend);   /* ml1106 */
         n += snprintf(line + n, sizeof(line) - n, " srv=%s smp=%s nsrv=%u used=%u vb=[",
                       e->srv ? "y" : "n", e->smp ? "y" : "n", dev->nsrv, e->l->nused);
         for (k = 0; k < 16 && n < (int)sizeof(line) - 120; k++) if (e->vb[k].res)
@@ -15500,7 +15528,7 @@ static ULONG STDMETHODCALLTYPE pso_Release(ID3D12PipelineState *T) {
     LONG n = InterlockedDecrement(&p->refs);
     if (n == 0) { mad_pd_purge(T);   /* ml1143 */
         if (p->rps) NSObject_release(p->rps);
-        { unsigned k; for (k = 0; k < p->nvar; k++) if (p->var[k].rps) NSObject_release(p->var[k].rps); }
+        { unsigned k; for (k = 0; k < p->nvar; k++) if (p->var[k].rps) NSObject_release(p->var[k].rps); free(p->var); p->var = NULL; p->nvar = 0; }
         if (p->has_vd) DeleteCriticalSection(&p->var_lock);
         if (p->vs_fn) NSObject_release(p->vs_fn);
         if (p->ps_fn) NSObject_release(p->ps_fn);
@@ -17887,7 +17915,7 @@ static UINT64 mad_parch_key(const struct mad_pso *p, const struct WMTRenderPipel
     memset(&r.binary_archives_for_lookup, 0, sizeof r.binary_archives_for_lookup);
     r.num_binary_archives_for_lookup = 0; r.fail_on_binary_archive_miss = 0;
     for (c = (const unsigned char *)&r, i = 0; i < sizeof r; i++) h = (h ^ c[i]) * 0x100000001b3ull;
-    if (p->has_vd) for (c = (const unsigned char *)&p->vd, i = 0; i < sizeof p->vd; i++) h = (h ^ c[i]) * 0x100000001b3ull;
+    if (p->has_vd && p->vd) for (c = (const unsigned char *)p->vd, i = 0; i < sizeof *p->vd; i++) h = (h ^ c[i]) * 0x100000001b3ull;
     ks[0] = p->vs_k[0]; ks[1] = p->vs_k[1]; ks[2] = p->ps_k[0]; ks[3] = p->ps_k[1];
     for (c = (const unsigned char *)ks, i = 0; i < sizeof ks; i++) h = (h ^ c[i]) * 0x100000001b3ull;
     h ^= h >> 29; h *= 0xbf58476d1ce4e5b9ull; h ^= h >> 32;
@@ -19457,19 +19485,22 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
         rp.colors[i].write_mask = mad_write_mask(b->RenderTargetWriteMask);
         if (b->LogicOpEnable) { static unsigned said; if (!said++) d3d12_log("[madeira-d3d12] logic ops are not implemented\n"); }
         {   /* ml1106, ml1107: every render target's blend state (D3D values; Metal values for rt0) */
-            size_t used = strlen(p->blend);
+            char bacc[400]; size_t used;
+            snprintf(bacc, sizeof bacc, "%s", p->blend ? p->blend : "");
+            used = strlen(bacc);
             if (i == 0)
-                snprintf(p->blend, sizeof p->blend, "indep=%u a2c=%u rt0:en=%u src=%u/%u dst=%u/%u op=%u/%u wm=%x mtl:src=%u/%u dst=%u/%u op=%u/%u",
+                snprintf(bacc, sizeof bacc, "indep=%u a2c=%u rt0:en=%u src=%u/%u dst=%u/%u op=%u/%u wm=%x mtl:src=%u/%u dst=%u/%u op=%u/%u",
                          (unsigned)desc->BlendState.IndependentBlendEnable, (unsigned)desc->BlendState.AlphaToCoverageEnable,
                          (unsigned)b->BlendEnable, (unsigned)b->SrcBlend, (unsigned)b->SrcBlendAlpha, (unsigned)b->DestBlend, (unsigned)b->DestBlendAlpha,
                          (unsigned)b->BlendOp, (unsigned)b->BlendOpAlpha, (unsigned)b->RenderTargetWriteMask,
                          (unsigned)rp.colors[i].src_rgb_blend_factor, (unsigned)rp.colors[i].src_alpha_blend_factor,
                          (unsigned)rp.colors[i].dst_rgb_blend_factor, (unsigned)rp.colors[i].dst_alpha_blend_factor, (unsigned)rp.colors[i].rgb_blend_operation,
                          (unsigned)rp.colors[i].alpha_blend_operation);
-            else if (used < sizeof p->blend - 1)
-                snprintf(p->blend + used, sizeof p->blend - used, " rt%u:en=%u src=%u/%u dst=%u/%u op=%u/%u wm=%x", i,
+            else if (used < sizeof bacc - 1)
+                snprintf(bacc + used, sizeof bacc - used, " rt%u:en=%u src=%u/%u dst=%u/%u op=%u/%u wm=%x", i,
                          (unsigned)b->BlendEnable, (unsigned)b->SrcBlend, (unsigned)b->SrcBlendAlpha, (unsigned)b->DestBlend, (unsigned)b->DestBlendAlpha,
                          (unsigned)b->BlendOp, (unsigned)b->BlendOpAlpha, (unsigned)b->RenderTargetWriteMask);
+            p->blend = mad_intern(bacc, strlen(bacc) + 1);
         }
     }
     if (mad_src1_neutralise_on()) {   /* src1-neutralise: SRC1 factors where Metal cannot honour them end the process; see mad_rp_neutralise_src1 */
@@ -19588,7 +19619,10 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
     if (!p->gs_emu && !p->has_tess && !p->vs_obj_only && !ms) {   /* madeira-doge: an object-only vertex library has no plain pipeline; nor has a mesh-shader pipeline */
         if (mad_pso_lazy_on() && !(desc->GS.pShaderBytecode && desc->GS.BytecodeLength)) {
             /* madeira-bcd: descriptors kept, built by mad_pso_realize */
-            p->lazy = 1; p->rp = rp; p->has_vd = has_vd; if (has_vd) p->vd = vd;
+            { static LONG said_sz; if (!InterlockedExchange(&said_sz, 1))
+                d3d12_log("[madeira-d3d12] madeira-doge: a pipeline object is %u bytes (vertex descriptor %u, shared per distinct content)\n",
+                          (unsigned)sizeof(struct mad_pso), (unsigned)sizeof(struct WMTVertexDescriptorInfo)); }
+            p->lazy = 1; p->rp = rp; p->has_vd = has_vd; if (has_vd) p->vd = mad_intern(&vd, sizeof vd);
             p->device_handle = d->mtl_device;
         } else {
             obj_handle_t err = 0;
@@ -19639,7 +19673,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
         pso_Release((ID3D12PipelineState *)p);
         return E_FAIL;
     }
-    if (has_vd && (p->rps || p->lazy)) { p->rp = rp; p->vd = vd; p->has_vd = 1; p->device_handle = d->mtl_device; InitializeCriticalSection(&p->var_lock); }
+    if (has_vd && (p->rps || p->lazy)) { p->rp = rp; p->vd = mad_intern(&vd, sizeof vd); p->has_vd = 1; p->device_handle = d->mtl_device; InitializeCriticalSection(&p->var_lock); }
 
     /* Depth-stencil state is encoder state in Metal; one object per pipeline. */
     memset(&dsi, 0, sizeof dsi);
