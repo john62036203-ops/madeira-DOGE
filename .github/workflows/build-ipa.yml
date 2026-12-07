@@ -392,6 +392,13 @@ jobs:
       - name: Patch wine to read directories by path
         run: python3 tools/patch-wine-dir-by-path.py wine/dlls/ntdll/unix/file.c
 
+      # madeira-doge: willfaust/wine 3e1dcdf, one directory cache per Windows
+      # process (a handle read another process's listing: God of War Ragnarok's
+      # PlayStation SDK folder scan). Off unless
+      # env.MADEIRA_DIR_CACHE_PER_PROCESS = 1.
+      - name: Patch wine with a directory cache per process
+        run: python3 tools/patch-wine-dir-cache-per-process.py wine/dlls/ntdll/unix/file.c
+
       - name: Patch wine with the game text-log mirror
         run: |
           python3 tests/host/check-guest-log.py

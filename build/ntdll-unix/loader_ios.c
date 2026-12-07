@@ -2735,6 +2735,9 @@ static int ios_load_child_ec_ntdll( PEB *child_peb )
 /***********************************************************************
  *           load_ntdll
  */
+/* madeira-doge: tools/patch-wine-dir-cache-per-process.py (file.c); weak, absent without the patch */
+extern void madeira_dir_cache_flush_pid(void) __attribute__((weak));
+
 static void load_ntdll(void)
 {
     static WCHAR path[] = {'\\','?','?','\\','C',':','\\','w','i','n','d','o','w','s','\\',
@@ -3303,6 +3306,9 @@ static void start_main_thread(void)
     WINE_IOS_LOG("load_apiset_dll...");
     load_apiset_dll();
     WINE_IOS_LOG("server_init_process_done...");
+    /* madeira-doge: drop the directory cache a dead process with this id left
+     * (tools/patch-wine-dir-cache-per-process.py; weak, absent without it) */
+    if (madeira_dir_cache_flush_pid) madeira_dir_cache_flush_pid();
     server_init_process_done();
 }
 
@@ -4172,6 +4178,7 @@ DECLSPEC_EXPORT void wine_ios_child_main( int argc, char *argv[], int child_fd_s
 
     /* Finalize init and enter PE code (calls signal_start_thread, never returns) */
     CHILD_STAGE( "server_init_process_done" );
+    if (madeira_dir_cache_flush_pid) madeira_dir_cache_flush_pid();
     server_init_process_done();
 
     /* Never reaches here — server_init_process_done calls signal_start_thread */
