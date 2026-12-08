@@ -476,6 +476,7 @@ struct mad_device {
     struct mad_hret { unsigned heap; UINT64 off, size, serial; } *hret; unsigned nhret, hret_cap;
     struct mad_mhret { obj_handle_t heap; UINT64 serial; void *mem; obj_handle_t obj; } *mhret; unsigned nmhret, mhret_cap;   /* ml1148: Metal heaps waiting for the GPU */
     struct { UINT32 value[4]; obj_handle_t buf; } fillpat[32]; unsigned nfillpat; SRWLOCK fillpat_lock;   /* ml1151: exact UAV clear patterns (a 16-byte period) */
+    obj_handle_t tt_buf; int tt_state;   /* madeira-doge: dxil-tess-tables (the converter's tessellator tables, bind point 7) */
     obj_handle_t k_lib, k_tind_pso, k_ring, k_null_fs; UINT64 k_ring_pos; int k_state; SRWLOCK k_lock;   /* madeira-bcd: helper kernels (mad_kernels.metal) */
     obj_handle_t k_probe_pso; unsigned char *k_ring_cpu;   /* madeira-bcd: indirect-argument probes */
     obj_handle_t k_clamp_pso; struct mad_resource *k_ring_res;   /* madeira-doge: ExecuteIndirect count buffers (mad_clamp_indirect_args) */
@@ -6223,6 +6224,51 @@ static void mad_gs_draw(UINT pt, UINT vertex_size, UINT max_prims, UINT instance
 #endif
 static ID3D12Resource2Vtbl g_res_vtbl;   /* madeira-doge: defined below; the kernel ring stand-in resource needs it here */
 #define MAD_KRING_BYTES (4u << 20)
+/* madeira-doge: madeira.cfg dxil-tess-tables = 1 (default 0). THE CONVERTER'S
+ * TESSELLATOR TABLES. Metal Shader Converter's emulated tessellator takes a
+ * "tessellator_tables" buffer at kIRRuntimeTessellatorTablesBindPoint (7): the
+ * runtime ships the data (ir_tessellator_tables.h, 32768 + 701114 bytes) and
+ * IRRuntimeLoadTessellatorTables copies it into a shared buffer the application
+ * binds. Nothing bound it here, so the tessellator read whatever lay at index 7.
+ * God of War Ragnarok's snow ground (vs 'mainVS_LS', 3 control points, maximum
+ * factor 64) came out as scattered separate triangles with holes between them,
+ * already in the depth and G-buffer passes (CAP f14304, build 800, 2026-12-09).
+ * With the option the tables are loaded once per device and bound to the object
+ * and the mesh stage of every DXIL tessellation draw. */
+typedef struct { void *contents; } mad_ir_buffer;
+#define buffer_t mad_ir_buffer
+#define IR_INLINE __attribute__((always_inline))
+#define IR_PRIVATE_IMPLEMENTATION
+#include "../../third_party/metal-shader-converter/include/metal_irconverter_runtime/ir_tessellator_tables.h"
+#undef IR_PRIVATE_IMPLEMENTATION
+#undef IR_INLINE
+#undef buffer_t
+static obj_handle_t mad_tess_tables(struct mad_device *d) {
+    static int on = -1;
+    if (on < 0) {
+        on = mad_cfg_int_pe("dxil-tess-tables", 0) ? 1 : 0;
+        d3d12_log("[madeira-d3d12] dxil-tess-tables = %d\n", on);
+    }
+    if (!on) return 0;
+    if (d->tt_state) return d->tt_state > 0 ? d->tt_buf : 0;
+    AcquireSRWLockExclusive(&d->k_lock);
+    if (!d->tt_state) {
+        struct WMTBufferInfo bi; mad_ir_buffer ib;
+        UINT64 len = (IRRuntimeTessellatorTablesSize() + 16383) & ~(UINT64)16383;
+        memset(&bi, 0, sizeof bi); bi.length = len; bi.options = WMTResourceStorageModeShared;
+        d->tt_buf = MTLDevice_newBuffer(d->mtl_device, &bi);
+        if (d->tt_buf && bi.memory.ptr) {
+            ib.contents = bi.memory.ptr; IRRuntimeLoadTessellatorTables(ib);
+            mad_resident(d, d->tt_buf);
+            d->tt_state = 1;
+        } else d->tt_state = -1;
+        d3d12_log("[madeira-d3d12] dxil-tess-tables: %s (%llu bytes of tables, bound at index %u of the object and mesh stages)\n",
+                  d->tt_state > 0 ? "loaded" : "NOT available", (unsigned long long)IRRuntimeTessellatorTablesSize(),
+                  (unsigned)kIRRuntimeTessellatorTablesBindPoint);
+    }
+    ReleaseSRWLockExclusive(&d->k_lock);
+    return d->tt_state > 0 ? d->tt_buf : 0;
+}
 static int mad_kernels_ready(struct mad_device *d) {
     if (d->k_state) return d->k_state > 0;
     AcquireSRWLockExclusive(&d->k_lock);
@@ -8109,7 +8155,7 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_render_draw_indexed_indirect c_dii;
     struct wmtcmd_render_setviewport c_vp; float rts_x = 1.0f, rts_y = 1.0f;   /* madeira-doge rt-scale */
     struct wmtcmd_render_setscissorrect c_sc;
-    struct wmtcmd_render_setbuffer sb[6 + 16 + 2 + 4];
+    struct wmtcmd_render_setbuffer sb[6 + 16 + 2 + 4 + 2];
     obj_handle_t u10buf[4] = {0};   /* madeira-doge */
     struct wmtcmd_render_useresource ur[256];
     struct wmtcmd_render_setdsso c_dss;
@@ -8429,6 +8475,13 @@ tess_go:
                 c_mesh.reserved[0] = (uint16_t)MAD_DTESS_OBJECT_TG_MEM; c_mesh.reserved[1] = 0x7e55;
                 MAD_SETBUF(WMTRenderCommandSetObjectBuffer, argbuf, argoff, 3);   /* kIRArgumentBufferHullDomainBindPoint */
                 MAD_SETBUF(WMTRenderCommandSetMeshBuffer, argbuf, argoff, 3);
+                {   /* madeira-doge: dxil-tess-tables */
+                    obj_handle_t tt = mad_tess_tables(e->q->device);
+                    if (tt) {
+                        MAD_SETBUF(WMTRenderCommandSetObjectBuffer, tt, 0, (uint8_t)kIRRuntimeTessellatorTablesBindPoint);
+                        MAD_SETBUF(WMTRenderCommandSetMeshBuffer, tt, 0, (uint8_t)kIRRuntimeTessellatorTablesBindPoint);
+                    }
+                }
                 InterlockedIncrement(&g_dtess_drawn);
             }
             memset(vbt, 0, sizeof vbt);
