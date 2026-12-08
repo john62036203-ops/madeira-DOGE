@@ -536,6 +536,14 @@ enum StikJITHelper {
                                            madeira_early_intruder_tag, madeira_early_intruder_prot), level: .error)
             }
         }
+        do {   // madeira-doge: the runs held above the main thread's stack since image load (JITAllocator.c)
+            var held = [CChar](repeating: 0, count: 256)
+            madeira_early_extra_release(&held, 256)
+            let text = String(cString: held)
+            if !text.isEmpty {
+                LogStore.shared.log("madeira-doge: released the early placeholders above the stack for the debugger: " + text)
+            }
+        }
         do {
             var holes: [(base: vm_address_t, size: vm_address_t)] = []
             var addr = vm_address_t(goodLow)

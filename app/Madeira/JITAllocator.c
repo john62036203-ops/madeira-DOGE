@@ -921,6 +921,76 @@ unsigned long madeira_early_pool_base, madeira_early_pool_size;
 unsigned long madeira_early_intruder_base, madeira_early_intruder_size;   /* ml1135 */
 unsigned madeira_early_intruder_tag, madeira_early_intruder_prot;
 
+/* madeira-doge (2026-12-08): ALSO HOLD THE FREE RUNS ABOVE THE MAIN THREAD'S STACK.
+ *
+ * The placeholder below ends at the main thread's stack; the split pool's second
+ * debugger region goes into the free run above that stack, which nothing held.
+ * God of War Ragnarok, build 794, three launches in a row: the system mapped
+ * AppleColorEmoji-160px.ttc (132 MB) there before the pool was requested
+ * ("regions >=64MB above the window: 0x16d80c000+132MB ... file=AppleColorEmoji"),
+ * the pool came out as 144+160 MB around a 140-153 MB hole and the game ran out
+ * of it while loading its DLLs. In 16 earlier launches that run was free and the
+ * hole was 7-26 MB.
+ *
+ * So every free run of 32 MB or more between the end of the placeholder and the
+ * dyld shared region (0x180000000) is reserved PROT_NONE here as well, and
+ * madeira_early_extra_release() frees them at the moment StikJITHelper frees the
+ * placeholder. A file Documents/madeira-no-early-above turns this off. */
+#include <unistd.h>
+static struct { vm_address_t a; vm_size_t s; } g_early_extra[6];
+static unsigned g_early_extra_n;
+static void madeira_early_claim_above(vm_address_t from)
+{
+    const vm_address_t limit = 0x180000000ul;
+    vm_address_t addr = from;
+    const char *home = getenv("HOME");
+    char path[1024];
+    if (home && strlen(home) < sizeof(path) - 40) {
+        snprintf(path, sizeof(path), "%s/Documents/madeira-no-early-above", home);
+        if (!access(path, F_OK)) return;
+    }
+    while (addr < limit && g_early_extra_n < 6) {
+        vm_address_t ra = addr, gap_end;
+        vm_size_t rs = 0;
+        natural_t depth = 0;
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &ra, &rs, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) {
+            ra = limit; rs = 0;
+        }
+        gap_end = ra < limit ? ra : limit;
+        if (gap_end > addr) {
+            vm_address_t a = (addr + 0x3ffful) & ~0x3ffful;
+            if (gap_end > a) {
+                vm_size_t sz = (vm_size_t)(gap_end - a) & ~(vm_size_t)0x3ffful;
+                if (sz >= (32ul << 20)) {
+                    vm_address_t got = a;
+                    if (vm_allocate(mach_task_self(), &got, sz, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+                        if (got == a) {
+                            vm_protect(mach_task_self(), a, sz, 0, VM_PROT_NONE);
+                            g_early_extra[g_early_extra_n].a = a; g_early_extra[g_early_extra_n].s = sz; g_early_extra_n++;
+                        } else vm_deallocate(mach_task_self(), got, sz);
+                    }
+                }
+            }
+        }
+        if (ra >= limit || !rs) break;
+        addr = ra + rs;
+    }
+}
+void madeira_early_extra_release(char *desc, unsigned long cap)
+{
+    unsigned i; unsigned long o = 0;
+    if (desc && cap) desc[0] = 0;
+    for (i = 0; i < g_early_extra_n; i++) {
+        vm_deallocate(mach_task_self(), g_early_extra[i].a, g_early_extra[i].s);
+        if (desc && o + 40 < cap)
+            o += (unsigned long)snprintf(desc + o, cap - o, "%s0x%lx+%luMB", i ? " " : "",
+                                         (unsigned long)g_early_extra[i].a, (unsigned long)(g_early_extra[i].s >> 20));
+    }
+    g_early_extra_n = 0;
+}
+
 __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
 {
     const vm_address_t win = 0x140000000ul;
@@ -983,6 +1053,7 @@ __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
             break;
         }
     }
+    madeira_early_claim_above(madeira_early_pool_size ? madeira_early_pool_base + madeira_early_pool_size : win + winsz);   /* madeira-doge */
     /* ml1135: NAME what blocked it. ph-rdr90 got no placeholder because a ~31MB
      * mapping already sat at ~0x157d00000 before this constructor ran, leaving
      * 253MB above the window; the pool fell back to a 432MB hole below it and FEX
