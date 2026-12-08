@@ -14547,10 +14547,10 @@ static volatile LONG g_mip_drop_n; static volatile LONG64 g_mip_drop_saved;
 /* madeira-doge: why textures keep their mips (build 254, MH Wilds: fewer than 250 of
  * 8000+ sampled textures were reduced at tex-mip-drop = 3). Counted per reason, with
  * the approximate size, and logged every 500 textures as [mip-drop-why]. */
-enum { MDW_KIND, MDW_FLAGS, MDW_MSAA3D, MDW_FORMAT, MDW_MIPS, MDW_SMALL, MDW_ALIGN, MDW_DROPPED, MDW_N };
+enum { MDW_KIND, MDW_HEAP, MDW_FLAGS, MDW_MSAA3D, MDW_FORMAT, MDW_MIPS, MDW_SMALL, MDW_ALIGN, MDW_DROPPED, MDW_N };
 static volatile LONG g_mdw_n[MDW_N]; static volatile LONG64 g_mdw_b[MDW_N]; static volatile LONG g_mdw_total;
 static UINT mad_mip_drop_why(const D3D12_RESOURCE_DESC *desc, int why, UINT k) {
-    static const char *nm[MDW_N] = { "not-2D/not-default-heap", "RT/DS/UAV", "MSAA/3D", "uncompressed", "few-mips", "small", "odd-size", "dropped" };
+    static const char *nm[MDW_N] = { "not-2D", "heap-type", "RT/DS/UAV", "MSAA/3D", "uncompressed", "few-mips", "small", "odd-size", "dropped" };
     UINT bytes = 0, block = 0; LONG64 b; LONG t; int i;
     mad_format_info(desc->Format, &bytes, &block);
     if (block == 4) b = (LONG64)(desc->Width / 4) * (desc->Height / 4) * bytes;
@@ -14582,7 +14582,20 @@ static UINT mad_mip_drop_for(const D3D12_RESOURCE_DESC *desc, D3D12_HEAP_TYPE he
                   v ? "read-only block-compressed textures lose their largest mips" : "off: every texture keeps all of its mips", m);
     }
     if (!k) return 0;
-    if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || heap_type != D3D12_HEAP_TYPE_DEFAULT) return mad_mip_drop_why(desc, MDW_KIND, 0);
+    if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return mad_mip_drop_why(desc, MDW_KIND, 0);
+    /* madeira-doge: tex-mip-drop-custom-heaps = 1 (default 0). God of War Ragnarok places
+     * every texture in CUSTOM heaps (type 4), which are description-only here, so the
+     * textures are standalone Metal textures like committed ones -- and none was ever
+     * reduced: "[mip-drop-why] 19500 textures: not-2D/not-default-heap=19476/6059MB
+     * ... dropped=0/0MB" (build 797, log 2026-12-08 21:48). */
+    if (heap_type != D3D12_HEAP_TYPE_DEFAULT) {
+        static int custom = -1;
+        if (custom < 0) {
+            custom = mad_cfg_int_pe("tex-mip-drop-custom-heaps", 0) ? 1 : 0;
+            d3d12_log("[madeira-d3d12] tex-mip-drop-custom-heaps = %d\n", custom);
+        }
+        if (!custom || heap_type != D3D12_HEAP_TYPE_CUSTOM) return mad_mip_drop_why(desc, MDW_HEAP, 0);
+    }
     mad_format_info(desc->Format, &bytes, &block);
     /* madeira-doge: EXVS2 creates 4995 of its 5000 textures with ALLOW_SIMULTANEOUS_ACCESS
      * (or UAV), 2.6 GB, so nothing was ever reduced. A block-compressed texture cannot
