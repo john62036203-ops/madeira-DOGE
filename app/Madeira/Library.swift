@@ -3441,6 +3441,18 @@ struct LibraryDetail: View {
                         Text("An x86 atomic operation that straddles a 16-byte boundary faults on Apple's processors and was redone by Madeira's exception handler, 25-30 microseconds each ([mach_exc] UNALIGNED-LSE in the log). FEX now checks first and does it inline under a lock, with the same result (from BCD; Far Cry 4 started much faster). Only helps games whose log shows many UNALIGNED-LSE lines. Turn it off if the game hangs or crashes.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge BCD pull request #95 (3d20e30): opt-in (tools/patch-fex-ios-apple-features.py)
+                    Toggle("Use newer Apple CPU instructions in translated code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_APPLE_FEATURES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_APPLE_FEATURES", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_APPLE_FEATURES") == "1" {
+                        Text("The 64-bit emulator uses CSSC (bit counting, min/max) and FRINTTS (float-to-integer rounding) instructions when this device reports them, so those x86 operations take fewer instructions (from BCD pull request #95, not yet merged there). RPRES is used only together with AFP. May lower CPU load slightly in 64-bit games; a device without them is unchanged. The log shows an [apple-features] line with what was found. Turn it off if the game crashes or behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge BCD 0.1.1005 change: opt-in (build/ntdll-unix/virtual_ios.c)
+                    Toggle("Read image headers safely when checking code pages (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" }, set: { setBCDKey("env.MADEIRA_IMG_EXEC_SAFE_READ", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" {
+                        Text("When Madeira checks whether an address belongs to a program's code, it reads that program's file headers; if the program was already unloaded, the read itself crashes the game. With this on, the headers are copied through the kernel, which fails cleanly instead (from BCD 0.1.1005; MiSide). Only helps a game that crashes right after it unloads a DLL or a mapped file. Slightly slower on that path. Turn it off if nothing changes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge BCD 0.1.721 (willfaust/FEX PR #40): opt-in (tools/patch-fex-ios-section-skip.py)
                     Toggle("Skip code invalidation when data file views are unmapped (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SECTION_SKIP", $0 ? "1" : "") }))
                     if bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" {
@@ -3599,6 +3611,12 @@ struct LibraryDetail: View {
                     Toggle("Neutralise second-output blends Metal would crash on (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("src1-neutralise") == "1" }, set: { setBCDKey("src1-neutralise", $0 ? "1" : "") }))
                     if bcd.value("src1-neutralise") == "1" {
                         Text("Metal ends the game (a validation assertion) when a blend reads the pixel shader's second output on any render target but the first, or beside a second target; Direct3D 12 games can leave such blend settings on targets that never use them. With this on, those blend factors are removed before the pipeline is built, so the game keeps running (from BCD 0.1.721: Cyberpunk 2077). Only helps a Direct3D 12 game that closes with no error at a certain scene; the log shows [madeira-d3d12] src1-neutralise when it steps in. Turn it off if blending looks wrong.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge BCD 0.1.1005 Direct3D 12 change: opt-in, madeira-d3d12 only
+                    Toggle("Keep texture views Metal would refuse on the texture's own format (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("view-format-compat") == "1" }, set: { setBCDKey("view-format-compat", $0 ? "1" : "") }))
+                    if bcd.value("view-format-compat") == "1" {
+                        Text("Metal ends the game when a texture view asks for a pixel format of another size class than its texture (for example a 32-bit integer view over a two-channel 8-bit texture). With this on, such a view uses the texture's own format instead, so the game keeps running (from BCD 0.1.1005; Kingdom Come: Deliverance II started with it). Only helps a Direct3D 12 game that closes without an error while loading or entering a scene. That one texture may look wrong. The log shows [madeira-d3d12] view-format-incompatible lines when it steps in. Turn it off if you see new picture errors.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     // madeira-doge BCD 0.1.665 Direct3D 12 change: opt-in, madeira-d3d12 only

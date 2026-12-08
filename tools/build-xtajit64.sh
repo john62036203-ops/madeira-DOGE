@@ -235,6 +235,11 @@ python3 "$R/tools/patch-fex-ios-exec-recheck.py" "$R/FEX/Source/Windows/Common/I
 #    invalidation of an unmapped section view that was never executable (not for a sub-floor image's window). A patch that does
 #    not apply writes nothing; a build error puts back the file saved above (without this opt-in too).
 python3 "$R/tools/patch-fex-ios-section-skip.py" "$R/FEX" || echo "::warning::the section-unmap skip opt-in was not applied (FEX anchor changed); xtajit64.dll is built without it"
+#  - madeira-doge BCD pull request #95 (3d20e30): patch-fex-ios-apple-features.py, MADEIRA_FEX_APPLE_FEATURES=1 lets the JIT use
+#    CSSC, FRINTTS and RPRES (RPRES only with AFP) when the app's sysctl probe reports them. CPUFeatures.cpp is saved first; a
+#    patch that does not apply writes nothing, and a build error puts the saved file back.
+cp "$R/FEX/$CPUF" "$B.CPUFeatures.cpp.pre-apple"
+python3 "$R/tools/patch-fex-ios-apple-features.py" "$R/FEX" || { echo "::warning::the Apple host-feature opt-in was not applied (FEX anchor changed); xtajit64.dll is built without it"; cp "$B.CPUFeatures.cpp.pre-apple" "$R/FEX/$CPUF"; }
 #  - madeira-doge translation-cost opt-ins (2026-11-22), each off unless its switch is 1 when the program starts:
 #    patch-fex-ios-callret-elide.py (BCD 0.1.573): MADEIRA_FEX_CALLRET_ELIDE=1, no call-ret shadow stack upkeep at CALL/RET.
 #    patch-fex-ios-ec-callret-pop.py (Playport fex 0060): MADEIRA_FEX_EC_CALLRET_POP=1, EnterEC pops an indirect CALL's entry.
@@ -272,6 +277,7 @@ build() {
         [ -f "$B.JITClass.h.pre-lean" ] && cp "$B.JITClass.h.pre-lean" "$R/FEX/FEXCore/Source/Interface/Core/JIT/JITClass.h"
         [ -f "$B.Module.cpp.pre-bcd653" ] && cp "$B.Module.cpp.pre-bcd653" "$R/FEX/Source/Windows/ARM64EC/Module.cpp"   # madeira-doge: without the BCD 0.1.653 opt-in too
         [ -f "$B.InvalidationTracker.cpp.pre-recheck" ] && cp "$B.InvalidationTracker.cpp.pre-recheck" "$R/FEX/Source/Windows/Common/InvalidationTracker.cpp"   # madeira-doge: without the exec recheck opt-in too
+        [ -f "$B.CPUFeatures.cpp.pre-apple" ] && cp "$B.CPUFeatures.cpp.pre-apple" "$R/FEX/$CPUF"   # madeira-doge: without the Apple host-feature opt-in too
         cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.build.log" 2>&1 \
             || { grep -m 20 "error" "$B.build.log"; exit 1; }
     fi

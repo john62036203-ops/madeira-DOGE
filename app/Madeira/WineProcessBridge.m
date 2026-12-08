@@ -994,6 +994,10 @@ static void madeira_publish_host_probe(void)
         { "SHA",     "hw.optional.arm.FEAT_SHA256" },
         { "CRC",     "hw.optional.armv8_crc32" },
         { "ATOMICS", "hw.optional.arm.FEAT_LSE" },
+        /* madeira-doge (BCD pull request #95): read by the ARM64EC module only with env.MADEIRA_FEX_APPLE_FEATURES = 1 */
+        { "CSSC",    "hw.optional.arm.FEAT_CSSC" },
+        { "FRINTTS", "hw.optional.arm.FEAT_FRINTTS" },
+        { "RPRES",   "hw.optional.arm.FEAT_RPRES" },
     };
     char buf[256];
     size_t len = 0;

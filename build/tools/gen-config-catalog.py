@@ -159,6 +159,12 @@ OVERLAY = {
                         "the target is written as no blending, and on target 0 beside a second valid target they become ZERO / ONE, "
                         "because Metal's pipeline validation asserts (the process ends) for them. Logged as [madeira-d3d12] "
                         "src1-neutralise (8 lines). 0: pipelines are built as before. Read once per game start."},
+    "view-format-compat": {"category": "Direct3D 12", "title": "Texture views of another size class use the texture's format",
+                "kind": "bool", "default": "0", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
+                "note": "madeira-doge (BCD 0.1.1005, always on there; Kingdom Come: Deliverance II). 1: a texture view whose pixel "
+                        "format is in another size class than its texture (R32Uint over RG8Unorm), for which Metal ends the process, "
+                        "is made with the texture's own format. 0: the view is created as asked, as before. Logged as [madeira-d3d12] "
+                        "view-format-incompatible (8 lines). Read once per game start."},
     "dual-source-drop": {"category": "Direct3D 12", "title": "Rebuild pipelines refused for a missing dual-source output",
                 "kind": "bool", "default": "0", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
                 "note": "madeira-doge (BCD 0.1.665, always on there). 1: a render pipeline Metal refuses because its blend factors read "
@@ -299,6 +305,17 @@ OVERLAY = {
                         "boundary faults on Apple's processors and was done by the exception thread ([mach_exc] UNALIGNED-LSE, "
                         "25-30 microseconds each); with this the 64-bit emulator tests the operand first and does such an operation "
                         "inline under a lock, with the same result. Unset or 0: the trap, as before. Read when each program starts."},
+    "env.MADEIRA_FEX_APPLE_FEATURES": {"category": "x86 emulation (FEX)", "title": "Use CSSC, FRINTTS and RPRES when the device has them",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-fex-ios-apple-features.py", "app/Madeira/WineProcessBridge.m"],
+                "note": "madeira-doge (BCD pull request #95, 3d20e30; on by default there). 1 (exactly): the 64-bit emulator takes "
+                        "CSSC and FRINTTS from an explicit =1 in the app's sysctl probe (FEX_MADEIRA_HOSTPROBE), and RPRES only when "
+                        "AFP is also on (FEX_HOSTFEATURES=enableafp). Logged as [apple-features]. Anything else: FEX's ordinary "
+                        "instruction sequences, as before. 64-bit programs only. Read once per program."},
+    "env.MADEIRA_IMG_EXEC_SAFE_READ": {"category": "Memory & JIT pool", "title": "Copy PE headers through the kernel when checking code pages",
+                "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/virtual_ios.c"],
+                "note": "madeira-doge (BCD 0.1.1005, always on there; MiSide). 1 (exactly): ios_img_off_is_exec reads an image's DOS, "
+                        "NT and section headers (at most 64 sections) with mach_vm_read_overwrite, so a view that was already unmapped "
+                        "gives 'not code' instead of a fault. Anything else: the direct read, as before. Read once per session."},
     "env.MADEIRA_FEX_SECTION_SKIP": {"category": "x86 emulation (FEX)", "title": "Skip invalidation for unmapped data views",
                 "kind": "bool", "default": "0", "sources": ["tools/patch-fex-ios-section-skip.py"],
                 "note": "madeira-doge (BCD 0.1.721, willfaust/FEX PR #40; opt-in here and in BCD). 1 (exactly): when a section view "

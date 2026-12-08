@@ -6751,6 +6751,54 @@ static int ios_img_off_is_exec( const void *img, size_t img_size, size_t off )
     const IMAGE_SECTION_HEADER *sec;
     unsigned i;
 
+    {   /* madeira-doge (BCD 0.1.1005, MiSide): env.MADEIRA_IMG_EXEC_SAFE_READ = 1, off by default. `img` can be a view that was
+         * already unmapped while ios_jit_mappings[] still names it; reading its headers directly then faults. With the switch the
+         * headers are copied out with mach_vm_read_overwrite, which fails instead of faulting. Unset: the direct read, as before. */
+        static int safe_read = -1;
+        int v = __atomic_load_n( &safe_read, __ATOMIC_RELAXED );
+        if (v < 0)
+        {
+            const char *e = getenv( "MADEIRA_IMG_EXEC_SAFE_READ" );
+            v = (e && e[0] == '1' && !e[1]) ? 1 : 0;
+            __atomic_store_n( &safe_read, v, __ATOMIC_RELAXED );
+        }
+        if (v)
+        {
+            IMAGE_DOS_HEADER sdos;
+            IMAGE_NT_HEADERS snt;
+            IMAGE_SECTION_HEADER ssec[64];
+            mach_vm_size_t got = 0;
+            unsigned nsec;
+
+            if (!img || img_size < sizeof(sdos)) return 0;
+            if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)(uintptr_t)img, sizeof(sdos),
+                                        (mach_vm_address_t)(uintptr_t)&sdos, &got ) != KERN_SUCCESS || got != sizeof(sdos))
+                return 0;
+            if (sdos.e_magic != IMAGE_DOS_SIGNATURE) return 0;
+            if (sdos.e_lfanew < 0 || (size_t)sdos.e_lfanew + sizeof(snt) > img_size) return 0;
+            if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)((uintptr_t)img + sdos.e_lfanew), sizeof(snt),
+                                        (mach_vm_address_t)(uintptr_t)&snt, &got ) != KERN_SUCCESS || got != sizeof(snt))
+                return 0;
+            if (snt.Signature != IMAGE_NT_SIGNATURE) return 0;
+            nsec = snt.FileHeader.NumberOfSections;
+            if (nsec > 64) nsec = 64;
+            if (!nsec) return 0;
+            if (mach_vm_read_overwrite( mach_task_self(),
+                                        (mach_vm_address_t)((uintptr_t)img + sdos.e_lfanew + offsetof(IMAGE_NT_HEADERS, OptionalHeader) + snt.FileHeader.SizeOfOptionalHeader),
+                                        nsec * sizeof(IMAGE_SECTION_HEADER),
+                                        (mach_vm_address_t)(uintptr_t)ssec, &got ) != KERN_SUCCESS)
+                return 0;
+            nsec = (unsigned)(got / sizeof(IMAGE_SECTION_HEADER));
+            for (i = 0; i < nsec; i++)
+            {
+                size_t lo = ssec[i].VirtualAddress;
+                size_t vs = ssec[i].Misc.VirtualSize ? ssec[i].Misc.VirtualSize : ssec[i].SizeOfRawData;
+                if (off < lo || off >= lo + vs) continue;
+                return (ssec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) ? 1 : 0;
+            }
+            return 0;
+        }
+    }
     if (!img || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     if ((size_t)dos->e_lfanew + sizeof *nt > img_size) return 0;
     nt = (const IMAGE_NT_HEADERS *)((const char *)img + dos->e_lfanew);
