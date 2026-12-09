@@ -45,7 +45,7 @@ final class StorageModel: ObservableObject {
 
     static let items: [StorageItem] = [
         StorageItem(id: "hidden", title: "Hidden files in Madeira's folder",
-                    detail: "Files deleted in the Files app that stay hidden here (.Trash) and other hidden items; games and saves are not touched", deletable: true,
+                    detail: "Files deleted in the Files app that stay hidden here (.Trash) and other hidden items; games and saves are not touched. The arrow moves them to a Recovered folder instead of deleting them", deletable: true,
                     urls: { StorageModel.hiddenDocuments() }),
         StorageItem(id: "capture", title: "Frame captures",
                     detail: "Written by the overlay's CAP button", deletable: true,
@@ -91,6 +91,57 @@ final class StorageModel: ObservableObject {
         }
     }
 
+    /// madeira-doge: moves the hidden entries out to Documents/Recovered, where the Files app
+    /// shows them. The contents of .Trash (what the Files app deleted) are moved one by one under
+    /// their own names; any other hidden entry is moved whole, without its leading dot. A move
+    /// inside Documents is a rename: nothing is copied and nothing is deleted. A name that is
+    /// taken gets " 2", " 3", ... Returns how many entries were moved and how many could not be.
+    static func recoverHidden(documents docs: URL, fm: FileManager = .default) -> (moved: Int, failed: Int) {
+        let out = docs.appendingPathComponent("Recovered", isDirectory: true)
+        var sources: [(URL, String)] = []
+        let names = (try? fm.contentsOfDirectory(atPath: docs.path)) ?? []
+        for name in names.sorted() where name.hasPrefix(".") && !name.hasPrefix(".madeira-link-") {
+            let url = docs.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if name == ".Trash", isDir.boolValue {
+                for child in ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).sorted() {
+                    sources.append((url.appendingPathComponent(child), child))
+                }
+            } else {
+                let bare = String(name.drop(while: { $0 == "." }))
+                sources.append((url, bare.isEmpty ? "hidden" : bare))
+            }
+        }
+        guard !sources.isEmpty, (try? fm.createDirectory(at: out, withIntermediateDirectories: true)) != nil else {
+            return (0, sources.count)
+        }
+        var moved = 0, failed = 0
+        for (from, name) in sources {
+            let visible = name.hasPrefix(".") ? String(name.drop(while: { $0 == "." })) : name
+            let base = visible.isEmpty ? "hidden" : visible
+            var to = out.appendingPathComponent(base)
+            var n = 2
+            while fm.fileExists(atPath: to.path), n < 1000 { to = out.appendingPathComponent(base + " \(n)"); n += 1 }
+            do { try fm.moveItem(at: from, to: to); moved += 1 } catch { failed += 1 }
+        }
+        return (moved, failed)
+    }
+
+    func recover(done: @escaping (String) -> Void) {
+        guard let docs = StorageModel.documents else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let r = StorageModel.recoverHidden(documents: docs)
+            fputs("[storage] recover hidden: moved=\(r.moved) failed=\(r.failed)\n", stderr)
+            DispatchQueue.main.async {
+                done(r.moved == 0 && r.failed == 0 ? "There was nothing to move."
+                     : "Moved \(r.moved) item\(r.moved == 1 ? "" : "s") to the Recovered folder (Files > On My iPhone > Madeira > Recovered)."
+                       + (r.failed > 0 ? " \(r.failed) could not be moved and stay hidden." : ""))
+                self.refresh()
+            }
+        }
+    }
+
     /// Allocated bytes under `url` (a file or a directory; symlinks are not followed).
     static func size(of url: URL) -> Int64 {
         let fm = FileManager.default
@@ -115,6 +166,8 @@ final class StorageModel: ObservableObject {
 struct StorageSection: View {
     @StateObject private var model = StorageModel()
     @State private var confirm: StorageItem?
+    @State private var confirmRecover = false
+    @State private var recoverResult: String?
 
     var body: some View {
         Section {
@@ -128,6 +181,12 @@ struct StorageSection: View {
                     Text(sizeText(item))
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(.secondary)
+                    if item.id == "hidden" {   // madeira-doge: bring deleted files back instead of deleting them
+                        Button { confirmRecover = true } label: { Image(systemName: "arrow.uturn.backward") }
+                            .buttonStyle(.borderless)
+                            .disabled((model.sizes[item.id] ?? 0) == 0)
+                            .accessibilityLabel("Move hidden files to the Recovered folder")
+                    }
                     if item.deletable {
                         Button(role: .destructive) { confirm = item } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless)
@@ -144,6 +203,14 @@ struct StorageSection: View {
             Text("Sizes are what each item takes on this phone. Nothing here touches games or saves.")
         }
         .onAppear { model.refresh() }
+        .confirmationDialog("Move the hidden files to a Recovered folder?", isPresented: $confirmRecover, titleVisibility: .visible) {
+            Button("Move to Recovered") { model.recover { recoverResult = $0 } }
+        } message: {
+            Text("Files deleted in the Files app are moved to On My iPhone > Madeira > Recovered, where you can open them and move them back. Nothing is deleted and no extra space is used.")
+        }
+        .alert("Hidden files", isPresented: Binding(get: { recoverResult != nil }, set: { if !$0 { recoverResult = nil } })) {
+            Button("OK", role: .cancel) { }
+        } message: { Text(recoverResult ?? "") }
         .confirmationDialog(confirm.map { "Delete \($0.title.lowercased())?" } ?? "",
                             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             titleVisibility: .visible,
