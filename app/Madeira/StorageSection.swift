@@ -21,6 +21,18 @@ struct StorageItem: Identifiable {
 final class StorageModel: ObservableObject {
     @Published private(set) var sizes: [String: Int64] = [:]
     @Published private(set) var busy = false
+    /// madeira-doge: what iOS reports for the volume Madeira's files are on. `free` is free right now;
+    /// `reclaimable` is what iOS says it can still free when space is needed (deleted files it has not
+    /// given back yet, caches), i.e. volumeAvailableCapacityForImportantUsage minus the free space.
+    @Published private(set) var volume: (free: Int64, reclaimable: Int64)?
+
+    static func volumeSpace() -> (free: Int64, reclaimable: Int64)? {
+        guard let docs = documents,
+              let v = try? docs.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
+              let free = v.volumeAvailableCapacity else { return nil }
+        let important = v.volumeAvailableCapacityForImportantUsage ?? Int64(free)
+        return (Int64(free), max(0, important - Int64(free)))
+    }
 
     static var documents: URL? { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first }
 
@@ -76,7 +88,10 @@ final class StorageModel: ObservableObject {
             for item in StorageModel.items {
                 out[item.id] = item.urls().reduce(Int64(0)) { $0 + StorageModel.size(of: $1) }
             }
+            let space = StorageModel.volumeSpace()
+            if let space { fputs("[storage] volume free=\(space.free) reclaimable=\(space.reclaimable)\n", stderr) }
             DispatchQueue.main.async {
+                self.volume = space
                 self.sizes = out
                 self.busy = false
             }
@@ -192,6 +207,26 @@ struct StorageSection: View {
                             .buttonStyle(.borderless)
                             .disabled((model.sizes[item.id] ?? 0) == 0)
                     }
+                }
+            }
+            if let space = model.volume {   // madeira-doge: free space as iOS reports it to the app
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Free space on this iPhone")
+                        Text("Free right now, as iOS reports it").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: space.free, countStyle: .file))
+                        .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("iOS can free up when needed")
+                        Text("Space iOS still holds (deleted files it has not given back, caches) and releases when something needs it; counted under System Data in iPhone Storage").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: space.reclaimable, countStyle: .file))
+                        .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         } header: {
