@@ -55,6 +55,14 @@ final class StorageModel: ObservableObject {
             .map { docs.appendingPathComponent($0) }
     }
 
+    /// madeira-doge: visible entries at the top of Documents that no other row counts.
+    static func otherDocuments() -> [URL] {
+        guard let docs = documents,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: docs.path) else { return [] }
+        let counted: Set<String> = ["wine", "capture", "logs", "madeira-log.prev.txt", "shadercache", "Recovered"]
+        return names.filter { !$0.hasPrefix(".") && !counted.contains($0) }.map { docs.appendingPathComponent($0) }
+    }
+
     static let items: [StorageItem] = [
         StorageItem(id: "hidden", title: "Hidden files in Madeira's folder",
                     detail: "Files deleted in the Files app that stay hidden here (.Trash) and other hidden items; games and saves are not touched. The arrow moves them to a Recovered folder instead of deleting them", deletable: true,
@@ -78,6 +86,19 @@ final class StorageModel: ObservableObject {
         StorageItem(id: "drive", title: "Windows drive (C:)",
                     detail: "Games, saves and the Windows files", deletable: false,
                     urls: { [GameLibrary.driveC].compactMap { $0 } }),
+        // madeira-doge: the rest of the app's container, so that nothing Madeira holds is left out of this list.
+        StorageItem(id: "recovered", title: "Recovered folder",
+                    detail: "Files brought back with the arrow above (Files > On My iPhone > Madeira > Recovered)", deletable: false,
+                    urls: { [StorageModel.documents?.appendingPathComponent("Recovered", isDirectory: true)].compactMap { $0 } }),
+        StorageItem(id: "otherdocs", title: "Other items in Madeira's folder",
+                    detail: "Everything else at the top of On My iPhone > Madeira, outside the Windows drive", deletable: false,
+                    urls: { StorageModel.otherDocuments() }),
+        StorageItem(id: "library", title: "App data outside Madeira's folder",
+                    detail: "The app's Library folder (settings, update packs, caches); not visible in the Files app", deletable: false,
+                    urls: { [URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library", isDirectory: true)] }),
+        StorageItem(id: "tmp", title: "Temporary files",
+                    detail: "The app's tmp folder; not visible in the Files app", deletable: false,
+                    urls: { [URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("tmp", isDirectory: true)] }),
     ]
 
     func refresh() {
