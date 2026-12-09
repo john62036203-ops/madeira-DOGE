@@ -19054,6 +19054,21 @@ static void mad_dtess_convert(struct mad_device *d, struct mad_rootsig *rs, stru
                 d3d12_log("[madeira-d3d12] DXIL tessellation factor cap: %lld for pipelines declaring <= 16 (madeira.cfg dxil-tess-max-factor, 0 = off)\n", cap);
             }
             if (cap >= 1 && cap <= 64 && r.hs_max_factor <= 16.0f && (float)cap < r.hs_max_factor) p->dt.max_factor = (float)cap;
+            {   /* madeira-doge: madeira.cfg dxil-tess-max-factor-all = N (default 0 = off), a
+                 * DIAGNOSTIC. God of War Ragnarok's snow ground (declared maximum 64) is
+                 * drawn as scattered triangles, with or without the tessellator tables
+                 * (builds 800 and 802, CAP f9594). Clamping EVERY DXIL tessellation
+                 * pipeline to N tells the two halves apart: at 1 each patch is exactly its
+                 * own triangle, so a ground that is then whole (flat) puts the fault in the
+                 * subdivision, and one that is still in pieces puts it before the
+                 * tessellator (patch constants, culling, vertex fetch). */
+                static long long all = -1;
+                if (all < 0) {
+                    all = mad_cfg_int_pe("dxil-tess-max-factor-all", 0);
+                    if (all) d3d12_log("[madeira-d3d12] dxil-tess-max-factor-all = %lld: every DXIL tessellation pipeline is clamped to it (diagnostic)\n", all);
+                }
+                if (all >= 1 && all <= 64 && (float)all < p->dt.max_factor) p->dt.max_factor = (float)all;
+            }
         }
         snprintf(p->gs_name, sizeof p->gs_name, "%s", r.hs_out_prim == 1 ? "irconverter_domain_shader_point_passthrough"
                  : r.hs_out_prim == 2 ? "irconverter_domain_shader_line_passthrough" : "irconverter_domain_shader_triangle_passthrough");
