@@ -477,6 +477,7 @@ struct mad_device {
     struct mad_mhret { obj_handle_t heap; UINT64 serial; void *mem; obj_handle_t obj; } *mhret; unsigned nmhret, mhret_cap;   /* ml1148: Metal heaps waiting for the GPU */
     struct { UINT32 value[4]; obj_handle_t buf; } fillpat[32]; unsigned nfillpat; SRWLOCK fillpat_lock;   /* ml1151: exact UAV clear patterns (a 16-byte period) */
     obj_handle_t tt_buf; int tt_state;   /* madeira-doge: dxil-tess-tables (the converter's tessellator tables, bind point 7) */
+    obj_handle_t tid_buf; UINT64 tid_gpu; int tid_state;   /* madeira-doge: dxil-tess-identity-ib (diagnostic) */
     obj_handle_t k_lib, k_tind_pso, k_ring, k_null_fs; UINT64 k_ring_pos; int k_state; SRWLOCK k_lock;   /* madeira-bcd: helper kernels (mad_kernels.metal) */
     obj_handle_t k_probe_pso; unsigned char *k_ring_cpu;   /* madeira-bcd: indirect-argument probes */
     obj_handle_t k_clamp_pso; struct mad_resource *k_ring_res;   /* madeira-doge: ExecuteIndirect count buffers (mad_clamp_indirect_args) */
@@ -6269,6 +6270,50 @@ static obj_handle_t mad_tess_tables(struct mad_device *d) {
     ReleaseSRWLockExclusive(&d->k_lock);
     return d->tt_state > 0 ? d->tt_buf : 0;
 }
+/* madeira-doge: madeira.cfg dxil-tess-identity-ib = 1 (default 0), a DIAGNOSTIC.
+ * God of War Ragnarok's ground comes out as isolated triangles of all sizes that
+ * share no edges -- what three real ground vertices give when they are not the
+ * three the index buffer names. Its tessellation vertex shader has no vertex
+ * buffers and reads its vertices by SV_VertexID. With this option every indexed
+ * DXIL tessellation draw is handed an index buffer whose entry i is i (u16:
+ * 65536 entries, u32: 262144, one buffer for both). A picture that does NOT
+ * change says the vertex ids the emulated vertex stage uses never came from the
+ * index buffer; one that changes says they do. */
+#define MAD_TID_U16_N 65536u
+#define MAD_TID_U32_N 262144u
+static UINT64 mad_tess_identity_ib(struct mad_device *d, UINT16 kind, UINT start, UINT count) {
+    static int on = -1;
+    if (on < 0) {
+        on = mad_cfg_int_pe("dxil-tess-identity-ib", 0) ? 1 : 0;
+        if (on) d3d12_log("[madeira-d3d12] dxil-tess-identity-ib = 1 (diagnostic: indexed DXIL tessellation draws read an index buffer with entry i = i)\n");
+    }
+    if (!on || (kind != 1 && kind != 2)) return 0;
+    if (!d->tid_state) {
+        AcquireSRWLockExclusive(&d->k_lock);
+        if (!d->tid_state) {
+            struct WMTBufferInfo bi; UINT i;
+            memset(&bi, 0, sizeof bi); bi.length = MAD_TID_U16_N * 2 + MAD_TID_U32_N * 4; bi.options = WMTResourceStorageModeShared;
+            d->tid_buf = MTLDevice_newBuffer(d->mtl_device, &bi);
+            if (d->tid_buf && bi.memory.ptr && bi.gpu_address) {
+                UINT16 *p16 = (UINT16 *)bi.memory.ptr; UINT32 *p32 = (UINT32 *)((unsigned char *)bi.memory.ptr + MAD_TID_U16_N * 2);
+                for (i = 0; i < MAD_TID_U16_N; i++) p16[i] = (UINT16)i;
+                for (i = 0; i < MAD_TID_U32_N; i++) p32[i] = i;
+                mad_resident(d, d->tid_buf);
+                d->tid_gpu = bi.gpu_address; d->tid_state = 1;
+            } else d->tid_state = -1;
+            d3d12_log("[madeira-d3d12] dxil-tess-identity-ib: buffer %s\n", d->tid_state > 0 ? "ready" : "NOT available");
+        }
+        ReleaseSRWLockExclusive(&d->k_lock);
+    }
+    if (d->tid_state <= 0) return 0;
+    if ((UINT64)start + count > (kind == 1 ? MAD_TID_U16_N : MAD_TID_U32_N)) return 0;
+    {
+        static LONG n;
+        LONG k = InterlockedIncrement(&n);
+        if (k <= 4 || !(k % 20000)) d3d12_log("[madeira-d3d12] dxil-tess-identity-ib: %ld draws so far (this one: %s, start %u, count %u)\n", k, kind == 1 ? "u16" : "u32", start, count);
+    }
+    return d->tid_gpu + (kind == 1 ? 0 : (UINT64)MAD_TID_U16_N * 2);
+}
 static int mad_kernels_ready(struct mad_device *d) {
     if (d->k_state) return d->k_state > 0;
     AcquireSRWLockExclusive(&d->k_lock);
@@ -8467,6 +8512,10 @@ tess_go:
             struct { UINT64 addr; UINT32 length, stride; } vbt[31];
             if (c->kind == MC_DRAW_INDEXED) { dp[2] = c->u.drawi.start; if (e->ib) ibaddr = e->ib->gpu_address + e->ib_off; }
             else if (c->kind == MC_DRAW_INDEXED_INDIRECT && e->ib) ibaddr = e->ib->gpu_address + e->ib_off;   /* madeira-bcd */
+            if (gsemu == 2 && c->kind == MC_DRAW_INDEXED && ibaddr) {   /* madeira-doge: dxil-tess-identity-ib (diagnostic) */
+                UINT64 ida = mad_tess_identity_ib(e->q->device, kind, c->u.drawi.start, count);
+                if (ida) ibaddr = ida;
+            }
             if (gsemu == 2) mad_ts_draw(e->pso, inst, count, kind, ibaddr, &gdi, &grid, &otg, &mtg);   /* madeira-bcd */
             else mad_gs_draw(pt, e->pso->gs_vertex_size, e->pso->gs_max_prims, inst, count, kind, ibaddr, &gdi, &grid, &otg, &mtg);
             memset(&c_mesh, 0, sizeof c_mesh); c_mesh.type = WMTRenderCommandDrawMeshThreadgroups;
