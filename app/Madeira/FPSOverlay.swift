@@ -515,7 +515,7 @@ struct FPSOverlay: View {
             // zero, so a steady run costs one line and a dead one is obvious.
             logTicks += 1
             if logTicks % 8 == 1 { tempC = BatteryTemperature.read() }   // madeira-doge: every 2 s
-            if logTicks % 120 == 3 { PowerLog.tick() }   // madeira-doge: a [power] line every 30 s
+            PowerLog.tick()   // madeira-doge: a [power] line every 30 s (it keeps its own time)
             if logTicks % 8 == 0 {
                 let c = presentCount
                 if c != lastLoggedPresent || c == 0 {
@@ -641,7 +641,12 @@ enum PowerLog {
     private static var startLevel: Float = -1
     private static var startTime = Date()
     private static var saidRefused = false
+    private static var lastTick = Date.distantPast
+    /// Safe to call from any main-thread timer: it logs at most once every 30 s.
     static func tick() {
+        let now = Date()
+        if now.timeIntervalSince(lastTick) < 29.5 { return }
+        lastTick = now
         let dev = UIDevice.current
         if !dev.isBatteryMonitoringEnabled { dev.isBatteryMonitoringEnabled = true }
         let level = dev.batteryLevel
