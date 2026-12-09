@@ -8553,6 +8553,21 @@ tess_go:
     }
     c_ras = e->pso->raster;
     c_ras.next.ptr = NULL;
+    if (gsemu == 2) {   /* madeira-doge: madeira.cfg dxil-tess-cull = 1 | 2 (default 0), a DIAGNOSTIC.
+         * God of War Ragnarok's ground: one DXIL tessellation draw fills it with whole
+         * flat triangles and leaves about as many out, at factor 1 too (capture-ps on
+         * build 808, 2026-12-09: the depth target before and after that draw). 1 draws
+         * DXIL tessellation without face culling, 2 with the front-face winding
+         * reversed: a ground that is whole at 1 puts the fault in the winding the
+         * emulated tessellator hands the rasterizer. */
+        static long long tc = -1;
+        if (tc < 0) {
+            tc = mad_cfg_int_pe("dxil-tess-cull", 0);
+            if (tc) d3d12_log("[madeira-d3d12] dxil-tess-cull = %lld (diagnostic: 1 no face culling, 2 reversed winding, on DXIL tessellation draws)\n", tc);
+        }
+        if (tc == 1) c_ras.cull_mode = WMTCullModeNone;
+        else if (tc == 2) c_ras.winding = c_ras.winding == WMTWindingClockwise ? WMTWindingCounterClockwise : WMTWindingClockwise;
+    }
     MAD_APPEND(&c_ras);
     for (i = 0; i < 16; i++) {
         if (!(e->pso->vb_mask & (1u << i)) || !e->vb[i].res) continue;
