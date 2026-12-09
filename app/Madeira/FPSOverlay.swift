@@ -515,6 +515,7 @@ struct FPSOverlay: View {
             // zero, so a steady run costs one line and a dead one is obvious.
             logTicks += 1
             if logTicks % 8 == 1 { tempC = BatteryTemperature.read() }   // madeira-doge: every 2 s
+            if logTicks % 120 == 3 { PowerLog.tick() }   // madeira-doge: a [power] line every 30 s
             if logTicks % 8 == 0 {
                 let c = presentCount
                 if c != lastLoggedPresent || c == 0 {
@@ -593,6 +594,27 @@ enum BatteryTemperature {
         if v == nil && !said { said = true; LogStore.shared.log("[temp] battery temperature not readable here (IOKit \(fns == nil ? "not loaded" : "refused")); the overlay shows the thermal state only") }
         return v
     }
+    /// madeira-doge: what PowerLog prints. nil when the registry entry cannot be opened.
+    struct Gauge { var systemLoadW: Double?; var adapterInW: Double?; var batteryW: Double?; var milliVolts: Double?; var milliAmps: Double?; var designWh: Double? }
+    static func gauge() -> Gauge? {
+        guard let f = fns, let dict = f.0("AppleSmartBattery")?.takeUnretainedValue() else { return nil }
+        let service = f.1(0, dict)
+        guard service != 0 else { return nil }
+        defer { _ = f.3(service) }
+        func any(_ k: String) -> Any? { f.2(service, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() }
+        func signed(_ v: Any?) -> Double? { (v as? NSNumber).map { Double($0.int64Value) } }   // currents are stored as 64-bit two's complement
+        var g = Gauge()
+        g.milliVolts = signed(any("Voltage"))
+        g.milliAmps = signed(any("InstantAmperage")) ?? signed(any("Amperage"))
+        if let v = g.milliVolts, let a = g.milliAmps, v > 0 { g.batteryW = v * a / 1_000_000 }
+        if let t = any("PowerTelemetryData") as? [String: Any] {
+            if let x = signed(t["SystemLoad"]), x > 0 { g.systemLoadW = x / 1000 }
+            if let x = signed(t["SystemPowerIn"]), x > 0 { g.adapterInW = x / 1000 }
+        }
+        if let cap = signed(any("DesignCapacity")), cap > 500 { g.designWh = cap * 3.87 / 1000 }   // mAh at the cell's nominal voltage
+        if g.milliVolts == nil && g.milliAmps == nil && g.systemLoadW == nil && g.designWh == nil { return nil }
+        return g
+    }
     private static var said = false
     private static func readOnce() -> Double? {
         guard !refused, let f = fns,
@@ -603,6 +625,52 @@ enum BatteryTemperature {
         guard let v = f.2(service, "Temperature" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
               let n = v as? NSNumber, n.intValue > 0 else { refused = true; return nil }
         return n.doubleValue / 100.0
+    }
+}
+
+/// madeira-doge: POWER IN THE LOG (owner's request 2026-12-10: "how many watts
+/// does it take when I play"). The [xp] lines only carry this process's CPU
+/// energy. Every 30 s while the FPS overlay runs, one [power] line with what
+/// the battery gauge reports through the same registry entry the temperature
+/// comes from: the telemetry's system load and adapter input where the system
+/// publishes them, the battery's own voltage x current (negative while it
+/// discharges), and the charge level with the drop since the session began and
+/// the average that drop stands for when nothing is plugged in. Values the
+/// sandbox refuses are left out and said so once.
+enum PowerLog {
+    private static var startLevel: Float = -1
+    private static var startTime = Date()
+    private static var saidRefused = false
+    static func tick() {
+        let dev = UIDevice.current
+        if !dev.isBatteryMonitoringEnabled { dev.isBatteryMonitoringEnabled = true }
+        let level = dev.batteryLevel
+        let unplugged = dev.batteryState == .unplugged
+        var parts: [String] = []
+        let g = BatteryTemperature.gauge()
+        if let g = g {
+            if let sys = g.systemLoadW { parts.append(String(format: "system load %.2f W", sys)) }
+            if let pin = g.adapterInW { parts.append(String(format: "adapter in %.2f W", pin)) }
+            if let bw = g.batteryW { parts.append(String(format: "battery %.2f W (%.0f mV, %.0f mA)", bw, g.milliVolts ?? 0, g.milliAmps ?? 0)) }
+        } else if !saidRefused {
+            saidRefused = true
+            parts.append("battery gauge not readable here; charge level only")
+        }
+        if level >= 0 {
+            if !unplugged { startLevel = -1 }   // a charger: the drop says nothing, start over when it is removed
+            else if startLevel < 0 { startLevel = level; startTime = Date() }
+            let mins = Date().timeIntervalSince(startTime) / 60
+            var t = String(format: "level %.0f%%", level * 100)
+            if unplugged && startLevel >= 0 && mins >= 3 {
+                let drop = Double(startLevel - level) * 100
+                t += String(format: ", %.0f%% used in %.1f min", drop, mins)
+                if let wh = g?.designWh, drop >= 1 {
+                    t += String(format: " = about %.1f W average (%.1f Wh battery, 1%% steps)", drop / 100 * wh * 60 / mins, wh)
+                }
+            } else if !unplugged { t += ", charger attached" }
+            parts.append(t)
+        }
+        if !parts.isEmpty { LogStore.shared.log("[power] " + parts.joined(separator: "; ")) }
     }
 }
 
