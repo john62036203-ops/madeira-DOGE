@@ -6212,6 +6212,23 @@ static void mad_gs_draw(UINT pt, UINT vertex_size, UINT max_prims, UINT instance
  * `mesh_prims` tessellated primitives. Every patch list is
  * IRRuntimePrimitiveTypeTriangle to the converter. */
 #define MAD_DTESS_OBJECT_TG_MEM 15360u   /* the helpers' setObjectThreadgroupMemoryLength:15360 atIndex:0 */
+/* madeira-doge: madeira.cfg dxil-tess-tg-mem = N bytes (default 0 = the helpers'
+ * 15360), a DIAGNOSTIC. The emulated object stage keeps every control point's
+ * vertex-shader output in threadgroup memory: patches x control points x vertex
+ * size. 15360 is exactly 32 x 3 x 160 B, and God of War Ragnarok's tessellation
+ * vertex shaders run to 160, 176 and 192 B at 32 patches x 3 threads, and 160 B
+ * at 19 x 12 (log 2026-12-09), which is more than that. N (up to 65535) asks
+ * Metal for a larger threadgroup memory on DXIL tessellation draws. */
+static UINT16 mad_dtess_tg_mem(void) {
+    static long long v = -1;
+    if (v < 0) {
+        v = mad_cfg_int_pe("dxil-tess-tg-mem", 0);
+        if (v < 0 || v > 65535) v = 0;
+        if (v) d3d12_log("[madeira-d3d12] dxil-tess-tg-mem = %lld bytes of object threadgroup memory on DXIL tessellation draws (diagnostic; default %u)\n",
+                         v, MAD_DTESS_OBJECT_TG_MEM);
+    }
+    return (UINT16)(v ? v : MAD_DTESS_OBJECT_TG_MEM);
+}
 
 /* madeira-bcd: HELPER KERNELS. Indirect tessellation draws need their object
  * threadgroup count from arguments the GPU wrote (Ghost of Tsushima's
@@ -8521,7 +8538,7 @@ tess_go:
             memset(&c_mesh, 0, sizeof c_mesh); c_mesh.type = WMTRenderCommandDrawMeshThreadgroups;
             c_mesh.threadgroup_per_grid = grid; c_mesh.object_threadgroup_size = otg; c_mesh.mesh_threadgroup_size = mtg;
             if (gsemu == 2) {   /* madeira-bcd: object threadgroup memory (tools/patch-dxmt-dxil-tess.py) */
-                c_mesh.reserved[0] = (uint16_t)MAD_DTESS_OBJECT_TG_MEM; c_mesh.reserved[1] = 0x7e55;
+                c_mesh.reserved[0] = mad_dtess_tg_mem(); c_mesh.reserved[1] = 0x7e55;
                 MAD_SETBUF(WMTRenderCommandSetObjectBuffer, argbuf, argoff, 3);   /* kIRArgumentBufferHullDomainBindPoint */
                 MAD_SETBUF(WMTRenderCommandSetMeshBuffer, argbuf, argoff, 3);
                 {   /* madeira-doge: dxil-tess-tables */
@@ -8758,7 +8775,7 @@ tess_go:
         memset(&c_meshi, 0, sizeof c_meshi); c_meshi.type = WMTRenderCommandDrawMeshThreadgroupsIndirect;
         c_meshi.indirect_args_buffer = e->tind_buf; c_meshi.indirect_args_offset = e->tind_off;
         c_meshi.object_threadgroup_size = c_mesh.object_threadgroup_size; c_meshi.mesh_threadgroup_size = c_mesh.mesh_threadgroup_size;
-        c_meshi.reserved[0] = (uint16_t)MAD_DTESS_OBJECT_TG_MEM; c_meshi.reserved[1] = 0x7e55;
+        c_meshi.reserved[0] = mad_dtess_tg_mem(); c_meshi.reserved[1] = 0x7e55;
         MAD_APPEND(&c_meshi);
         InterlockedIncrement(&g_dtess_ind_drawn);
     } else if (gsemu) {   /* ml927 */
