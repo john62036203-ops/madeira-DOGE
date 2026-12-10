@@ -119,6 +119,154 @@ extern kern_return_t vm_protect(mach_port_t target_task, vm_address_t address,
 #include "ios_wow.h"
 #include "wine/debug.h"
 
+/* madeira-doge: env.MADEIRA_MALLOC_CENSUS = 1 (diagnostic, default off). God of War
+ * Ragnarok, 2026-12-10: the default malloc zone grows from 65 MB to 500-560 MB in every
+ * session (1,007,835 blocks, 553 bytes on average), nearly all of it compressed, and
+ * nothing says whose blocks they are. Once the zone holds 300 MB, and once more after it
+ * has grown another 150 MB, this lists the block sizes that hold the most bytes and, for
+ * the four largest, what a sample of up to 400 blocks is: an Objective-C class (the first
+ * word compared against the registered class list, never dereferenced) or the first 32
+ * bytes. Pass 1 reads only the zone's own tables; pass 2 touches at most 1600 blocks.
+ * The zone is locked during each pass and nothing in the recorder allocates. */
+/* objc/runtime.h is not included: its BOOL and id would meet Wine's. */
+extern void **objc_copyClassList( unsigned int *count );
+extern const char *class_getName( void *cls );
+#define IOS_MC_SMALL 258   /* sizes up to 4096 in 16-byte steps */
+#define IOS_MC_TOP 4
+#define IOS_MC_CLS 48
+struct ios_mc_ctx
+{
+    int pass;
+    unsigned long long n_sz[IOS_MC_SMALL], big_n[40], big_b[40], blocks, bytes;
+    size_t top[IOS_MC_TOP];
+    unsigned long long seen[IOS_MC_TOP], step[IOS_MC_TOP];
+    unsigned samp[IOS_MC_TOP], nonobj[IOS_MC_TOP], ndump[IOS_MC_TOP], nhit[IOS_MC_TOP], other[IOS_MC_TOP];
+    unsigned char dump[IOS_MC_TOP][2][32];
+    struct { uintptr_t cls; unsigned n; } hit[IOS_MC_TOP][IOS_MC_CLS];
+    uintptr_t *cls; unsigned ncls;
+};
+static kern_return_t ios_mc_reader( task_t task, vm_address_t addr, vm_size_t size, void **out )
+{
+    (void)task; (void)size; *out = (void *)addr; return KERN_SUCCESS;
+}
+static int ios_mc_is_class( const struct ios_mc_ctx *c, uintptr_t v )
+{
+    unsigned lo = 0, hi = c->ncls;
+    while (lo < hi) { unsigned mid = (lo + hi) / 2; if (c->cls[mid] == v) return 1; if (c->cls[mid] < v) lo = mid + 1; else hi = mid; }
+    return 0;
+}
+static void ios_mc_recorder( task_t task, void *ctxp, unsigned type, vm_range_t *r, unsigned n )
+{
+    struct ios_mc_ctx *c = ctxp; unsigned i, t, k;
+    (void)task; (void)type;
+    for (i = 0; i < n; i++)
+    {
+        size_t sz = r[i].size;
+        if (c->pass == 1)
+        {
+            c->blocks++; c->bytes += sz;
+            if (sz <= 4096) c->n_sz[(sz + 15) / 16]++;
+            else { unsigned b = 0; size_t v = sz; while (v > 1 && b < 39) { v >>= 1; b++; } c->big_n[b]++; c->big_b[b] += sz; }
+            continue;
+        }
+        if (sz > 4096 || sz < 16) continue;
+        for (t = 0; t < IOS_MC_TOP; t++) if (c->top[t] == ((sz + 15) / 16) * 16) break;
+        if (t == IOS_MC_TOP) continue;
+        if (c->seen[t]++ % c->step[t] || c->samp[t] >= 400) continue;
+        c->samp[t]++;
+        {
+            uintptr_t w = *(const uintptr_t *)r[i].address, cls = 0;
+            if (ios_mc_is_class( c, w )) cls = w;
+            else if (ios_mc_is_class( c, w & 0x0000000ffffffff8ull )) cls = w & 0x0000000ffffffff8ull;
+            else if (ios_mc_is_class( c, w & 0x007ffffffffffff8ull )) cls = w & 0x007ffffffffffff8ull;
+            if (!cls)
+            {
+                c->nonobj[t]++;
+                if (c->ndump[t] < 2) memcpy( c->dump[t][c->ndump[t]++], (const void *)r[i].address, 32 );
+                continue;
+            }
+            for (k = 0; k < c->nhit[t]; k++) if (c->hit[t][k].cls == cls) { c->hit[t][k].n++; break; }
+            if (k == c->nhit[t]) { if (k < IOS_MC_CLS) { c->hit[t][k].cls = cls; c->hit[t][k].n = 1; c->nhit[t]++; } else c->other[t]++; }
+        }
+    }
+}
+static int ios_mc_cmp( const void *a, const void *b )
+{
+    uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b; return x < y ? -1 : x > y;
+}
+static void ios_malloc_census( vm_address_t *zones, unsigned nz, unsigned cycle )
+{
+    static int on = -1; static unsigned runs; static size_t last_mb;
+    static struct ios_mc_ctx c;   /* static: too large for this stack; one caller thread */
+    unsigned zi, i, t, k, ord[8];
+    if (on < 0) { const char *e = getenv( "MADEIRA_MALLOC_CENSUS" ); on = e && e[0] == '1'; }
+    if (!on || runs >= 2) return;
+    for (zi = 0; zi < nz; zi++)
+    {
+        malloc_zone_t *z = (malloc_zone_t *)zones[zi];
+        malloc_statistics_t st;
+        unsigned count = 0; void **list; char line[900]; int n;
+        if (!z || !z->introspect || !z->introspect->enumerator || !z->introspect->force_lock || !z->introspect->force_unlock) continue;
+        memset( &st, 0, sizeof st ); malloc_zone_statistics( z, &st );
+        if ((st.size_in_use >> 20) < 300 || (runs && (st.size_in_use >> 20) < last_mb + 150)) continue;
+        list = objc_copyClassList( &count );
+        if (!list) return;
+        qsort( list, count, sizeof *list, ios_mc_cmp );
+        memset( &c, 0, sizeof c ); c.cls = (uintptr_t *)list; c.ncls = count;
+        c.pass = 1;
+        z->introspect->force_lock( z );
+        z->introspect->enumerator( mach_task_self(), &c, MALLOC_PTR_IN_USE_RANGE_TYPE, (vm_address_t)z, ios_mc_reader, ios_mc_recorder );
+        z->introspect->force_unlock( z );
+        for (k = 0; k < 8; k++)   /* the eight sizes holding the most bytes */
+        {
+            unsigned best = 0; unsigned long long bb = 0;
+            for (i = 1; i < IOS_MC_SMALL; i++)
+            {
+                unsigned j, used = 0;
+                for (j = 0; j < k; j++) if (ord[j] == i) used = 1;
+                if (!used && c.n_sz[i] * i * 16 > bb) { bb = c.n_sz[i] * i * 16; best = i; }
+            }
+            ord[k] = best;
+        }
+        for (t = 0; t < IOS_MC_TOP; t++) { c.top[t] = (size_t)ord[t] * 16; c.step[t] = c.n_sz[ord[t]] / 400 + 1; }
+        c.pass = 2;
+        z->introspect->force_lock( z );
+        z->introspect->enumerator( mach_task_self(), &c, MALLOC_PTR_IN_USE_RANGE_TYPE, (vm_address_t)z, ios_mc_reader, ios_mc_recorder );
+        z->introspect->force_unlock( z );
+        n = snprintf( line, sizeof line, "[malloc-census] madeira-doge zone %s at cycle=%u: %llu blocks, %llu MB; sizes holding the most:",
+                      malloc_get_zone_name( z ) ? malloc_get_zone_name( z ) : "?", cycle, c.blocks, c.bytes >> 20 );
+        for (k = 0; k < 8 && ord[k] && n < (int)sizeof(line) - 60; k++)
+            n += snprintf( line + n, sizeof(line) - n, " %u B x %llu = %llu MB;", ord[k] * 16, c.n_sz[ord[k]], (c.n_sz[ord[k]] * ord[k] * 16) >> 20 );
+        n += snprintf( line + n, sizeof(line) - n, " over 4096 B:" );
+        for (i = 12; i < 40 && n < (int)sizeof(line) - 60; i++)
+            if (c.big_b[i] >> 20) n += snprintf( line + n, sizeof(line) - n, " 2^%u x %llu = %llu MB;", i, c.big_n[i], c.big_b[i] >> 20 );
+        dprintf( 2, "%s\n", line );
+        for (t = 0; t < IOS_MC_TOP; t++)
+        {
+            if (!c.top[t]) continue;
+            n = snprintf( line, sizeof line, "[malloc-census]   %zu B blocks, %u sampled:", c.top[t], c.samp[t] );
+            for (k = 0; k < 10 && n < (int)sizeof(line) - 120; k++)   /* the ten most frequent classes */
+            {
+                unsigned best = 0, bn = 0, j;
+                for (j = 0; j < c.nhit[t]; j++) if (c.hit[t][j].n > bn) { bn = c.hit[t][j].n; best = j; }
+                if (!bn) break;
+                n += snprintf( line + n, sizeof(line) - n, " %s x %u;", class_getName( (void *)c.hit[t][best].cls ), bn );
+                c.hit[t][best].n = 0;
+            }
+            n += snprintf( line + n, sizeof(line) - n, " not an object x %u; other classes x %u", c.nonobj[t], c.other[t] );
+            for (k = 0; k < c.ndump[t] && n < (int)sizeof(line) - 90; k++)
+            {
+                n += snprintf( line + n, sizeof(line) - n, " | first bytes " );
+                for (i = 0; i < 32; i++) n += snprintf( line + n, sizeof(line) - n, "%02x", c.dump[t][k][i] );
+            }
+            dprintf( 2, "%s\n", line );
+        }
+        free( list );
+        runs++; last_mb = st.size_in_use >> 20;
+        return;
+    }
+}
+
 /* ml648: the Mono-bridge alias table is defined further down, but the anon-alias
  * teardown paths ABOVE it must retire entries too — an unmapped alias left live
  * would resolve a stale guest_rx to memory that no longer backs it. Declared here
@@ -1851,6 +1999,7 @@ static void *ios_pool_warmer_thread( void *arg )
                                            nm ? nm : "?", st.size_in_use >> 20, st.size_allocated >> 20, st.blocks_in_use );
                         }
                         dprintf( 2, "[malloc-zones] ml1071 %u zones (>=4 MB in use shown):%s\n", nz, n ? line : " (none)" );
+                        ios_malloc_census( zones, nz, cycle );   /* madeira-doge: env.MADEIRA_MALLOC_CENSUS = 1 */
                         /* ml1073: the array is libmalloc's OWN zone table, not a copy. ml1071
                          * vm_deallocate'd it and the next malloc in the process faulted on the
                          * freed metadata page (crash during desktop boot, ph-rdr39). Never free it. */
