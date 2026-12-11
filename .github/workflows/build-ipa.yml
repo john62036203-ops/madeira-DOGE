@@ -1377,6 +1377,12 @@ jobs:
       - name: Patch airconv God of War GI test
         run: python3 tools/patch-airconv-gow-gi-test.py
 
+      # madeira-doge, OFF by default (from BCD 0.1.1009): MADEIRA_AIRCONV_SOFT_OP=1
+      # makes a DXBC instruction airconv does not know fail that one shader
+      # instead of aborting the game (Devil May Cry 5, opcode 202 FTOD).
+      - name: Patch airconv unhandled instruction
+        run: python3 tools/patch-airconv-unhandled-op.py
+
       # Same investigation, native winemetal, all OFF by default:
       # MADEIRA_GPU_TRACE=<s> (one frame's encoders + float-target values,
       # [gpu-trace] / [gpu-val] / [rb-src]), MADEIRA_RP_LOAD=1 (no DontCare

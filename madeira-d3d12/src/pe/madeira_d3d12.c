@@ -1933,6 +1933,8 @@ struct mad_list {
      * chunks. A draw's root arguments must survive until the GPU reads them,
      * so a single buffer rewritten per draw would race the previous draw. */
     volatile LONG inflight;   /* ml1120: submission-worker jobs still holding this list; Reset waits for 0 */
+    int is_snap, detached;    /* madeira-doge async-snap (BCD 0.1.1009, upstream #659): a detached copy of the recorded arrays, replayed by the worker */
+    struct mad_list *snap_next;
     obj_handle_t *rings; void **ring_cpu; UINT64 *ring_gpu; unsigned nrings; unsigned ring_used;
     struct mad_queue *ring_q; UINT64 ring_batch;   /* ml1061: the batch that last read these chunks */
     /* ml1008: ring_gpu is each chunk's GPU address. The DXBC backend's constant
@@ -2028,6 +2030,7 @@ static HRESULT STDMETHODCALLTYPE list_Reset(ID3D12GraphicsCommandList *This,
     InterlockedIncrement(&l->alloc->recording);
     l->recorded_generation = l->alloc->generation;
     l->closed = 0;
+    l->detached = 0;   /* madeira-doge async-snap */
     l->ncmds = 0;
     l->nused = 0;
     l->ncdata = 0;
@@ -10490,6 +10493,83 @@ struct mad_subjob {
     ID3D12Fence *fence; UINT64 value;      /* SIGNAL / WAIT: AddRef'd */
     struct mad_swapchain *swap; UINT index;   /* PRESENT (ml1121): no reference held -- swap_Release drains the queue first */
 };
+/* madeira-doge async-snap (BCD 0.1.1009, upstream Madeira #659 by TimmyTurner51), madeira.cfg
+ * async-snap = 1, default 0: an asynchronous ExecuteCommandLists hands the worker a detached
+ * snapshot of the list's recorded arrays, so the game's Reset of that list does not wait for the
+ * replay, and the frame-latency wait for the GPU moves from the worker to the thread that calls
+ * Present. 0: nothing here runs. */
+static int mad_async_snap_on(void) {
+    static int g_async_snap = -1;
+    if (g_async_snap < 0) {
+        g_async_snap = mad_cfg_int_pe("async-snap", 0) ? 1 : 0;
+        if (g_async_snap)
+            d3d12_log("[madeira-d3d12] async-snap = 1: detached command-list snapshots, Present waits for the GPU on its own thread (madeira.cfg)\n");
+    }
+    return g_async_snap;
+}
+static SRWLOCK g_snap_lock = SRWLOCK_INIT;
+static struct mad_list *g_snap_head, *g_snap_tail;
+static unsigned g_snap_count;
+
+static struct mad_list *mad_list_detach_snap(struct mad_list *l) {
+    struct mad_list *s = NULL;
+    AcquireSRWLockExclusive(&g_snap_lock);
+    if (g_snap_head && g_snap_count >= 16) {
+        s = g_snap_head;
+        g_snap_head = s->snap_next;
+        if (!g_snap_head) g_snap_tail = NULL;
+        s->snap_next = NULL;
+        g_snap_count--;
+    }
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    if (s) {
+        if (s->nrings) mad_list_rings_rewind(s);
+    } else {
+        s = calloc(1, sizeof *s);
+        if (!s) return NULL;
+        s->is_snap = 1;
+    }
+    {
+        struct mad_cmd *tc = s->cmds; unsigned tcc = s->ccap;
+        struct mad_resource **tu = s->used; unsigned tuc = s->ucap;
+        UINT32 *td = s->cdata; unsigned tdc = s->cdcap;
+        s->cmds = l->cmds; s->ccap = l->ccap; s->ncmds = l->ncmds;
+        l->cmds = tc; l->ccap = tcc; l->ncmds = 0;
+        s->used = l->used; s->ucap = l->ucap; s->nused = l->nused;
+        l->used = tu; l->ucap = tuc; l->nused = 0;
+        s->cdata = l->cdata; s->cdcap = l->cdcap; s->ncdata = l->ncdata;
+        l->cdata = td; l->cdcap = tdc; l->ncdata = 0;
+    }
+    s->vtbl = l->vtbl; s->refs = 1; s->iid = l->iid;
+    s->name = l->name; s->type = l->type; s->device = l->device;
+    s->closed = 1; s->recorded_generation = l->recorded_generation;
+    s->rc_r = NULL; s->rc_len = 0; memset(s->bb_e, 0, sizeof s->bb_e);   /* the fork's per-list lookup caches start empty */
+    s->alloc = l->alloc;
+    if (s->alloc) ID3D12CommandAllocator_AddRef((ID3D12CommandAllocator *)s->alloc);
+    l->detached = 1;
+    return s;
+}
+
+static void mad_list_recycle_snap(struct mad_list *s) {
+    if (s->alloc) { ID3D12CommandAllocator_Release((ID3D12CommandAllocator *)s->alloc); s->alloc = NULL; }
+    s->ncmds = 0; s->nused = 0; s->ncdata = 0;
+    s->snap_next = NULL;
+    AcquireSRWLockExclusive(&g_snap_lock);
+    if (g_snap_count < 64) {
+        if (g_snap_tail) g_snap_tail->snap_next = s; else g_snap_head = s;
+        g_snap_tail = s;
+        g_snap_count++;
+        ReleaseSRWLockExclusive(&g_snap_lock);
+        return;
+    }
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    mad_pd_purge(s);
+    if (s->nrings) mad_list_rings_rewind(s);
+    for (unsigned k = 0; k < s->nrings; k++) NSObject_release(s->rings[k]);
+    free(s->rings); free(s->ring_cpu); free(s->ring_gpu);
+    free(s->cmds); free(s->used); free(s->cdata);
+    free(s);
+}
 static void mad_sub_enqueue(struct mad_queue *q, struct mad_subjob *j) {
     j->next = NULL;
     EnterCriticalSection(&q->sub_lock);
@@ -10526,6 +10606,10 @@ static void STDMETHODCALLTYPE queue_ExecuteCommandLists(ID3D12CommandQueue *This
                               i, (long)l->recorded_generation, (long)l->alloc->generation);
                     q->rejected++;
                     continue;
+                }
+                if (!l->detached && mad_async_snap_on()) {   /* madeira-doge async-snap */
+                    struct mad_list *snap = mad_list_detach_snap(l);
+                    if (snap) { j->lists[n++] = snap; continue; }
                 }
                 list_AddRef((ID3D12GraphicsCommandList *)l);
                 InterlockedIncrement(&l->inflight);
@@ -11152,6 +11236,7 @@ static DWORD WINAPI mad_sub_worker(void *arg) {
             UINT i;
             mad_ecl_run((ID3D12CommandQueue *)q, j->count, (ID3D12CommandList *const *)j->lists);
             for (i = 0; i < j->count; i++) {
+                if (j->lists[i]->is_snap) { mad_list_recycle_snap(j->lists[i]); continue; }   /* madeira-doge async-snap */
                 if (!InterlockedDecrement(&j->lists[i]->inflight) && mad_reset_wait_event_on()) mad_list_idle_wake();   /* madeira-duo reset-wait-event */
                 list_Release((ID3D12GraphicsCommandList *)j->lists[i]);
             }
@@ -22411,10 +22496,10 @@ struct mad_swapchain {
     enum WMTPixelFormat pf;
     struct mad_resource *buffers[MAD_SWAP_MAX_BUFFERS];
     UINT nbuf, index;
-    UINT64 presents;
+    UINT64 presents, enq_presents;   /* enq_presents: madeira-doge async-snap, Presents queued by the game's thread */
     UINT max_latency;
     HANDLE latency_event;
-    UINT64 present_serial[8];   /* ml1070: GPU serial the frame presented N ago must have passed */
+    volatile LONG64 present_serial[8];   /* ml1070: GPU serial the frame presented N ago must have passed */
     int offscreen;   /* madeira-doge swap-offscreen-skip: the window is hidden or off the desktop, its frames are not shown */
     /* MetalFX spatial upscaling of the presented image (madeira.cfg metalfx-upscale) */
     obj_handle_t fx_scaler, fx_out, fx_view[MAD_SWAP_MAX_BUFFERS];
@@ -22799,6 +22884,25 @@ static HRESULT swap_Present_inner(IDXGISwapChain4 *T, UINT sync, UINT flags) {
             EnterCriticalSection(&q->sub_lock); q->sub_presents++; LeaveCriticalSection(&q->sub_lock);
             mad_sub_enqueue(q, j);
             mad_present_throttle(q);
+            if (mad_async_snap_on()) {
+                /* madeira-doge async-snap: the frame-latency wait for the GPU happens here, on the
+                 * thread that called Present, so the worker never sleeps while the next frame's
+                 * lists wait to be replayed. */
+                UINT64 ep = s->enq_presents++;
+                if (!(g_sd_state > 0 && g_fence_strict >= 2)) {
+                    static int snap_cfg_lat = -1;
+                    struct mad_device *dv = q->device;
+                    UINT lat; UINT64 need;
+                    if (snap_cfg_lat < 0) { int v = (int)mad_cfg_int_pe("frame-latency", 0); snap_cfg_lat = (v < 0 || v > 3) ? 0 : v; }
+                    lat = snap_cfg_lat ? (UINT)snap_cfg_lat : s->max_latency ? s->max_latency : 2; if (lat > 3) lat = 3;
+                    need = (ep >= lat) ? (UINT64)InterlockedCompareExchange64(&s->present_serial[(ep - lat) & 7], 0, 0) : 0;
+                    if (dv && dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
+                        LONG64 tl = mad_qpc();
+                        MTLSharedEvent_waitUntilSignaledValue(dv->gpu_event, need, 1000);
+                        InterlockedIncrement64(&g_xp.n_lat); InterlockedExchangeAdd64(&g_xp.t_lat, mad_qpc() - tl);
+                    }
+                }
+            }
             return S_OK;
         }
         mad_queue_drain(q);
@@ -22962,10 +23066,11 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
             if (cfg_lat) d3d12_log("[madeira-d3d12] frame-latency = %d: Present waits for the GPU to finish frame N-%d (madeira.cfg)\n", cfg_lat, cfg_lat);
         }
         lat = cfg_lat ? (UINT)cfg_lat : s->max_latency ? s->max_latency : 2; if (lat > 3) lat = 3;
-        UINT64 need = s->present_serial[(s->presents + 8 - lat) & 7];
-        s->present_serial[s->presents & 7] = (UINT64)dv->gpu_serial_committed;
+        UINT64 need = (UINT64)InterlockedCompareExchange64(&s->present_serial[(s->presents + 8 - lat) & 7], 0, 0);
+        int async_paced = (mad_async_snap_on() && s->queue && s->queue->sub_thread && !(g_sd_state > 0 && g_fence_strict >= 2));   /* madeira-doge async-snap: Present's own thread waited */
+        InterlockedExchange64(&s->present_serial[s->presents & 7], (LONG64)dv->gpu_serial_committed);
         if (g_sd_state > 0 && g_fence_strict >= 2) need = (UINT64)dv->gpu_serial_committed;   /* madeira-bcd: fence-strict 2, the frame being presented */
-        if (dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
+        if (!async_paced && dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
             static LONG waits, said;
             LONG64 tl = mad_qpc();   /* ml1128 */
             InterlockedIncrement(&waits);

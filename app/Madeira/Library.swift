@@ -3765,6 +3765,18 @@ struct LibraryDetail: View {
                         Text("A shader the game uses for the first time is compiled on two background threads instead of holding up the frame, so entering a new area or a cutscene stutters less (from BCD). Until it is ready, that object or effect is left out for a few frames. Turn it off if things pop in or flicker.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge async-snap (BCD 0.1.1009, upstream #659): opt-in, madeira-d3d12 only
+                    Toggle("Hand frames to the GPU without waiting (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("async-snap") == "1" }, set: { setBCDKey("async-snap", $0 ? "1" : "") }))
+                    if bcd.value("async-snap") == "1" {
+                        Text("The game's drawing commands are copied aside when it submits them, so the game can start recording the next ones at once, and the wait for the GPU happens on the game's own Present call instead of holding up the thread that replays the commands (from BCD and upstream Madeira #659). May smooth frame pacing when the CPU side is the limit; does nothing for a GPU-limited scene. Turn it off if the picture flickers, objects go missing or the game hangs.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge airconv-unhandled-op (BCD 0.1.1009): opt-in, native DXMT shader converter
+                    Toggle("Keep running when a shader cannot be converted (Direct3D 11, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_AIRCONV_SOFT_OP") == "1" }, set: { setBCDKey("env.MADEIRA_AIRCONV_SOFT_OP", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_AIRCONV_SOFT_OP") == "1" {
+                        Text("A Direct3D 11 shader with an instruction the converter does not know used to end the whole game at once. With this on only that shader fails, the game is told so and goes on; what the shader drew may be missing (from BCD: Devil May Cry 5, a float-to-double instruction). The log gets an [airconv] unhandled dxbc instruction line.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge upstream #586: opt-in, madeira-d3d12 only
                     Toggle("Run compute work side by side (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("cs-concurrent") == "1" }, set: { setBCDKey("cs-concurrent", $0 ? "1" : "") }))
                     if bcd.value("cs-concurrent") == "1" {

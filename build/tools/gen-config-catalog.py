@@ -335,6 +335,17 @@ OVERLAY = {
                 "note": "madeira-doge: on unless 0. A thread that owns the process heap's lock and is told that memory changed does "
                         "not park on the emulator's code-invalidation lock: after about 20 ms the range is queued for the next "
                         "holder (FINAL FANTASY VII REMAKE froze at start with the two locks held crosswise). 0: the old wait."},
+    "async-snap": {"category": "Direct3D 12", "title": "Detached command-list snapshots, Present waits on its own thread",
+                "kind": "bool", "default": "0",
+                "note": "madeira-doge (BCD 0.1.1009, upstream Madeira #659). Default off. 1: an asynchronous ExecuteCommandLists hands "
+                        "the submission worker a detached copy of the list's recorded commands, so Reset of that list does not wait "
+                        "for the replay, and the frame-latency wait for the GPU moves from the worker to the thread calling Present. "
+                        "A list executed twice without a Reset replays nothing the second time. Read once per game start."},
+    "env.MADEIRA_AIRCONV_SOFT_OP": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Unknown shader instruction fails the shader, not the game",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-airconv-unhandled-op.py"],
+                "note": "madeira-doge (BCD 0.1.1009). Default off. 1: a DXBC instruction the converter does not know makes that one "
+                        "shader's creation fail (E_FAIL, an [airconv] unhandled dxbc instruction line) instead of aborting the "
+                        "process (Devil May Cry 5: opcode 202, float to double). Unset: the old abort."},
     "env.MADEIRA_FEX_PAUSE": {"category": "x86 emulation (FEX)", "title": "What x86 PAUSE compiles to",
                 "kind": "choice", "default": "", "sources": ["tools/patch-fex-ios-pause.py"],
                 "choices": [("", "YIELD (default)"), ("wfe", "WFE"), ("isb", "ISB"), ("yield-os", "YIELD, every 128th gives the core away"),
