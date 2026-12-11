@@ -3643,6 +3643,52 @@ struct LibraryDetail: View {
                         Text("Metal ends the game (a validation assertion) when a blend reads the pixel shader's second output on any render target but the first, or beside a second target; Direct3D 12 games can leave such blend settings on targets that never use them. With this on, those blend factors are removed before the pipeline is built, so the game keeps running (from BCD 0.1.721: Cyberpunk 2077). Only helps a Direct3D 12 game that closes with no error at a certain scene; the log shows [madeira-d3d12] src1-neutralise when it steps in. Turn it off if blending looks wrong.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge: Red Dead Redemption 2 switches ported from Madeira/BCD (2026-12-12); all opt-in and off by default
+                    Toggle("Hold address space for Red Dead Redemption 2 (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_RDR2_VA_HOLD") == "1" }, set: { setBCDKey("env.MADEIRA_RDR2_VA_HOLD", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_RDR2_VA_HOLD") == "1" {
+                        Text("RDR2.exe reserves 8960 MB of address space in one piece when it starts and found no room for it. With this on, and the Social Club layout (env.MADEIRA_SC_PA_POOLS = 2), a range is held for that one reservation (from Madeira/BCD's Red Dead Redemption 2 settings). Only for Red Dead Redemption 2. Untested on an 8 GB iPhone.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Thread stacks outside a full low band (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_THREAD_STACK_SPILL") == "1" }, set: { setBCDKey("env.MADEIRA_THREAD_STACK_SPILL", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_THREAD_STACK_SPILL") == "1" {
+                        Text("A new thread's stacks only ask to be above 4 GB; when the low part of the address space was full they failed and the game froze at CreateThread (Red Dead Redemption 2, a few minutes into play). With this on the kernel places them anywhere (from Madeira/BCD).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("2 MB thread stacks for RDR2.exe (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SMALL_STACK_EXES") == "RDR2.exe" }, set: { setBCDKey("env.MADEIRA_SMALL_STACK_EXES", $0 ? "RDR2.exe" : "") }))
+                    if bcd.value("env.MADEIRA_SMALL_STACK_EXES") == "RDR2.exe" {
+                        Text("Every thread gets at least 8 MB of stack address space. With this on RDR2.exe's threads keep 2 MB, which leaves more room in the low band (from Madeira/BCD). For another program, write its name in the key env.MADEIRA_SMALL_STACK_EXES.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Load the controller DLL with the Direct3D 12 device (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PRELOAD_DLLS") == "xinput1_4.dll" }, set: { setBCDKey("env.MADEIRA_PRELOAD_DLLS", $0 ? "xinput1_4.dll" : "") }))
+                    if bcd.value("env.MADEIRA_PRELOAD_DLLS") == "xinput1_4.dll" {
+                        Text("Red Dead Redemption 2 loads xinput1_4.dll only at its first controller read, minutes in, when the JIT pool has no room for it; then neither a controller nor the on-screen controls reach the game. With this on it is loaded and pinned when the Direct3D 12 device is created (from Madeira/BCD). Other DLLs: the key env.MADEIRA_PRELOAD_DLLS, names separated by ;.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Move the window over the whole screen at full screen (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("fullscreen-window") == "1" }, set: { setBCDKey("fullscreen-window", $0 ? "1" : "") }))
+                    if bcd.value("fullscreen-window") == "1" {
+                        Text("When a Direct3D 12 game switches to full screen its window is moved over the whole screen; without this the switch is only recorded (from Madeira/BCD, for Red Dead Redemption 2's Full Screen and Borderless modes).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Compile pipelines in the background (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("pso-warm") == "2" }, set: { setBCDKey("pso-warm", $0 ? "2" : "") }))
+                    if bcd.value("pso-warm") == "2" {
+                        Text("Every render pipeline is compiled once on two background queues when the game creates it, so its first draw finds it in Metal's cache instead of stopping the frame for 35-47 ms (from Madeira/BCD). Uses CPU in the background while a level loads; turn it off if the device gets hotter or loading gets slower.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Faster ExecuteIndirect (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("indirect-fast") == "1" }, set: { setBCDKey("indirect-fast", $0 ? "1" : "") }))
+                    if bcd.value("indirect-fast") == "1" {
+                        Text("After the first record of an ExecuteIndirect call the other records are encoded without repeating the state setup (from Madeira/BCD, for Red Dead Redemption 2). Turn it off if objects go missing or flicker.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Packed shader cache (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("d3d12-shader-pack") == "1" }, set: { setBCDKey("d3d12-shader-pack", $0 ? "1" : "") }))
+                    if bcd.value("d3d12-shader-pack") == "1" {
+                        Text("Converted shaders are kept in two append-only files instead of one small file per shader (from Madeira/BCD). The first start with this on converts the shaders again, because the old cache is not imported.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Tell the game when the video memory budget changes (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DXGI_BUDGET_EVENTS") == "1" }, set: { setBCDKey("env.MADEIRA_DXGI_BUDGET_EVENTS", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_DXGI_BUDGET_EVENTS") == "1" {
+                        Text("A game that registered for video-memory budget notifications is told when the budget moves by 32 MB or more, so it lowers its own use near the memory limit (from Madeira/BCD, for Red Dead Redemption 2). Needs env.MADEIRA_DXGI_SRC = 1.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge BCD 0.1.1005 Direct3D 12 change: opt-in, madeira-d3d12 only
                     Toggle("Keep texture views Metal would refuse on the texture's own format (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("view-format-compat") == "1" }, set: { setBCDKey("view-format-compat", $0 ? "1" : "") }))
                     if bcd.value("view-format-compat") == "1" {

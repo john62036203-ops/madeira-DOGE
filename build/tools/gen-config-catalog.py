@@ -51,6 +51,61 @@ OVERLAY = {
                         "that draw use another object's constants. Ranges marked VOLATILE stay as before. 2: VOLATILE "
                         "ones too (vkd3d-proton's force_static_cbv). 3: only count the rewrites ([static-cbv] lines). "
                         "Read once per game start."},
+    # madeira-doge: the Red Dead Redemption 2 switches ported from Madeira/BCD (2026-12-12); all off by default.
+    "env.MADEIRA_RDR2_VA_HOLD": {"category": "Memory & JIT pool", "title": "Hold address space for Red Dead Redemption 2's 8960 MB reserve",
+                "kind": "bool", "default": "0",
+                "note": "Default off. With the Social Club layout (env.MADEIRA_SC_PA_POOLS = 2) the layout's slots are made "
+                        "smaller and [0x75d0000000, 0x7800000000) is held for the one 8960 MB reservation RDR2.exe makes at "
+                        "start, which otherwise finds no room. Nothing smaller gets the hold.",
+                "sources": ["build/ntdll-unix/virtual_ios.c"]},
+    "env.MADEIRA_BAND_CENSUS": {"category": "Debugging / logs", "title": "Log what fills the top of the address space",
+                "kind": "bool", "default": "0",
+                "note": "Default off. Logging only: [band-census] lines with the periodic slot probe and when a large "
+                        "reservation fails.",
+                "sources": ["build/ntdll-unix/virtual_ios.c"]},
+    "env.MADEIRA_THREAD_STACK_SPILL": {"category": "Memory & JIT pool", "title": "Thread stacks outside a full low band",
+                "kind": "bool", "default": "0",
+                "note": "Default off. 1: a thread's kernel, emulator and WoW64 stacks, which only ask to be above 4 GB, are "
+                        "placed by the kernel when the low band is full instead of failing (Red Dead Redemption 2 froze "
+                        "at CreateThread a few minutes into play).",
+                "sources": ["build/ntdll-unix/virtual_ios.c"]},
+    "env.MADEIRA_SMALL_STACK_EXES": {"category": "Memory & JIT pool", "title": "Programs whose threads keep 2 MB stacks",
+                "kind": "text", "default": "",
+                "note": "Default empty. Program names separated by ; or , (for example RDR2.exe). Their threads keep a "
+                        "2 MB minimum stack reservation instead of the 8 MB every other program gets.",
+                "sources": ["build/ntdll-unix/virtual_ios.c"]},
+    "fullscreen-window": {"category": "Direct3D 12", "title": "Move the window over the whole screen at full screen",
+                "kind": "bool", "default": "0",
+                "note": "Default off. 1: when a Direct3D 12 game enters full screen its window is moved over the whole "
+                        "monitor; without it full screen is only recorded.",
+                "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]},
+    "env.MADEIRA_PRELOAD_DLLS": {"category": "Memory & JIT pool", "title": "DLLs loaded with the Direct3D 12 device",
+                "kind": "text", "default": "",
+                "note": "Default empty. DLL names separated by ; (for example xinput1_4.dll). They are loaded and pinned "
+                        "at the first D3D12CreateDevice call, while the JIT pool still has room; Red Dead Redemption 2 "
+                        "loads its controller DLL minutes later, when it no longer fits.",
+                "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]},
+    "pso-warm": {"category": "Direct3D 12", "title": "Compile pipelines in the background when the game creates them",
+                "kind": "int", "default": "0",
+                "note": "Default 0 (off). 1-4: that many background queues compile every lazy render pipeline once when "
+                        "the game creates it, so its first draw finds it in Metal's cache. Uses CPU in the background.",
+                "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c", "tools/patch-winemetal-pso-warm.py"]},
+    "indirect-fast": {"category": "Direct3D 12", "title": "ExecuteIndirect records without per-record setup",
+                "kind": "bool", "default": "0",
+                "note": "Default off. 1: after the first record of an ExecuteIndirect call the others are encoded "
+                        "without repeating the state setup. Not used for count buffers, tessellation or mesh records.",
+                "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]},
+    "d3d12-shader-pack": {"category": "Direct3D 12", "title": "Shader cache in two packed files",
+                "kind": "bool", "default": "0",
+                "note": "Off by default. 1: converted Direct3D 12 shaders are kept in two append-only files instead of one "
+                        "file per shader. The loose cache is not imported, so the first start with it on converts again.",
+                "sources": ["madeira-d3d12/src/unix/madeira_ir_unix.mm", "madeira-d3d12/src/unix/madeira_sc_pack.c"]},
+    "env.MADEIRA_DXGI_BUDGET_EVENTS": {"category": "Direct3D 12", "title": "Video-memory budget change events",
+                "kind": "bool", "default": "0",
+                "note": "Default off. 1: with env.MADEIRA_DXGI_SRC = 1, a game that registered for video-memory budget "
+                        "notifications is told when the budget moves by 32 MB or more, so it asks again and lowers its "
+                        "use (Red Dead Redemption 2).",
+                "sources": ["tools/patch-dxgi-budget-events.py"]},
     "ring-share": {"category": "Direct3D 12", "title": "Share argument buffers between command lists",
                 "kind": "bool", "default": "0",
                 "note": "Default off. 1: a command list gives the argument-buffer chunks its replay wrote back as "
