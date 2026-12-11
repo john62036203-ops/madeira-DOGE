@@ -10182,6 +10182,160 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     }
 }
 
+/* madeira-bcd: indirect-fast (madeira.cfg indirect-fast = 1, opt-in). An
+ * ExecuteIndirect is MaxCommandCount draws or dispatches that share all state
+ * but the argument record's offset (list_ExecuteIndirect takes single-argument
+ * signatures only). The replay ran the whole exec_draw / exec_dispatch for every
+ * record: an argument slot, the bindings, the residency declarations and one
+ * encodeCommands call each. In the owner's Red Dead Redemption 2 run of
+ * 2026-10-09 11:02 that was 20-60 ms a frame for about 9,400 records, with the
+ * GPU about 30 % busy. With the switch the first record still takes the full
+ * path; the encoder keeps that state, and the other records are encoded 64 to a
+ * call as only what differs: the record's offset at buffer 4 (the converter's
+ * draw parameters) and the indirect draw, or the indirect dispatch alone. Only
+ * for Metal Shader Converter (DXIL) pipelines without geometry or tessellation
+ * emulation, and never while a capture, census, draw dump, fault or sync
+ * diagnostic runs: those keep the per-record path.
+ * Build 470: DXBC (sm5) pipelines too. Red Dead Redemption 2's shaders are DXBC,
+ * so the switch never ran for it (467, 13:09: no "indirect-fast:" count, indirect
+ * still 31-39 ms a frame). exec_draw / exec_dispatch build a DXBC stage's
+ * tables from the root state alone, which the records share, and bind the same
+ * buffer 4; nothing else of theirs depends on the record. Pipelines with a
+ * tessellation or geometry variant keep the per-record path. */
+static int g_indirect_fast = -1;
+static volatile LONG g_ifast_calls, g_ifast_records;
+
+/* madeira-bcd: why an ExecuteIndirect replay took the per-record path. Build
+ * 470's Red Dead Redemption 2 run (2026-10-09 14:48) spent 37-66 ms a frame in
+ * ExecuteIndirect with indirect-fast = 1 and never logged a fast-path call; the
+ * tallies below name the condition and the records those replays carried,
+ * every 20000 replays (and at 200). */
+enum { IFR_USED, IFR_TESS_IND, IFR_NOT_DRAWN, IFR_ONE_RECORD, IFR_DIAG, IFR_DUMP, IFR_CAPTURE, IFR_COMPUTE,
+       IFR_NO_ENCODER, IFR_GS_EMU, IFR_DXBC_TESS, IFR_BACKEND, IFR_NO_IB, IFR_N };
+static const char *const g_ifr_names[IFR_N] = {
+    "fast path", "tessellation indirect", "first record not drawn", "one record", "diagnostics running",
+    "draw dump", "capture", "compute state", "no render encoder or pipeline", "geometry emulation",
+    "DXBC tessellation", "other converter", "no index buffer" };
+static volatile LONG g_ifr[IFR_N], g_ifr_total;
+static volatile LONG64 g_ifr_rec[IFR_N];   /* records in those replays */
+
+static int mad_indirect_fast_on(void) {
+    if (g_indirect_fast < 0) {
+        g_indirect_fast = mad_cfg_int_pe("indirect-fast", 0) ? 1 : 0;   /* madeira.cfg indirect-fast = 1 */
+        if (g_indirect_fast)
+            d3d12_log("[madeira-d3d12] indirect-fast = 1: ExecuteIndirect records after the first are encoded "
+                      "without per-record setup (DXIL and DXBC pipelines)\n");
+    }
+    return g_indirect_fast;
+}
+
+static void mad_ifr_note(int why, UINT count) {
+    LONG total;
+    InterlockedIncrement(&g_ifr[why]);
+    InterlockedExchangeAdd64(&g_ifr_rec[why], (LONG64)count);
+    total = InterlockedIncrement(&g_ifr_total);
+    if (total == 200 || total % 20000 == 0) {
+        char buf[960]; int pos = 0, r;
+        for (r = 0; r < IFR_N && pos >= 0 && pos < (int)sizeof buf; r++)
+            if (g_ifr[r]) pos += snprintf(buf + pos, sizeof buf - pos, "%s%s %ld (%lld records)", pos ? ", " : "", g_ifr_names[r],
+                                          (long)g_ifr[r], (long long)g_ifr_rec[r]);
+        d3d12_log("[madeira-d3d12] indirect-fast: %ld ExecuteIndirect replays: %s\n", (long)total, buf);
+    }
+}
+
+/* IFR_USED when records 1..count-1 can share record 0's encoding. */
+static int exec_indirect_fast_why(struct mad_exec *e, const struct mad_cmd *c) {
+    if (c->u.ind.count < 2) return IFR_ONE_RECORD;
+    if (g_census_on || g_fault_diag || g_skip_ps_state > 0 || g_sd_state != 0) return IFR_DIAG;
+    if (g_capture_on) return IFR_CAPTURE;
+    if ((g_list_seq <= 3 || (g_list_seq >= 12000 && g_list_seq < 12400)) && g_dump_draws < 40000) return IFR_DUMP;   /* draw dumps name each record */
+    if (e->cap_after || e->cap_after_cs || e->ncap_after_buf || e->ncap_after_tex) return IFR_CAPTURE;
+    if (c->kind == MC_DISPATCH_INDIRECT)
+        return e->cenc && e->cpso && e->cpso->cps &&
+               (e->cpso->backend == MADEIRA_IR_BACKEND_MSC || e->cpso->backend == MADEIRA_IR_BACKEND_AIRCONV)
+               ? IFR_USED : IFR_COMPUTE;
+    if (!e->renc || !e->pso) return IFR_NO_ENCODER;
+    if (e->pso->gs_emu) return IFR_GS_EMU;
+    if (e->pso->vs_obj_only) return IFR_GS_EMU;   /* madeira-doge: an object-only vertex library is drawn through a mesh pipeline */
+    if (e->pso->backend == MADEIRA_IR_BACKEND_AIRCONV) {   /* build 470: its tables come from the shared root state */
+        if (e->pso->tess || e->pso->tess_strip || e->pso->has_tess) return IFR_DXBC_TESS;
+    } else if (e->pso->backend != MADEIRA_IR_BACKEND_MSC) return IFR_BACKEND;
+    return c->kind == MC_DRAW_INDIRECT || (c->kind == MC_DRAW_INDEXED_INDIRECT && e->ib && e->ib->buffer) ? IFR_USED : IFR_NO_IB;
+}
+
+/* Records 1..count-1 of an ExecuteIndirect whose record 0 was just encoded. */
+static void exec_indirect_rest(struct mad_exec *e, const struct mad_cmd *c) {
+    enum { B = 64 };
+    UINT k, n, i, rest = c->u.ind.count - 1;
+    for (k = 1; k < c->u.ind.count; k += n) {
+        n = c->u.ind.count - k < B ? c->u.ind.count - k : B;
+        if (c->kind == MC_DISPATCH_INDIRECT) {
+            struct wmtcmd_compute_dispatch_indirect d[B];
+            memset(d, 0, n * sizeof d[0]);
+            for (i = 0; i < n; i++) {
+                d[i].type = WMTComputeCommandDispatchIndirect;
+                d[i].indirect_args_buffer = c->u.ind.args->buffer;
+                d[i].indirect_args_offset = c->u.ind.off + (UINT64)(k + i) * c->u.ind.stride;
+                d[i].next.ptr = i + 1 < n ? (void *)&d[i + 1] : NULL;
+            }
+            MTLComputeCommandEncoder_encodeCommands(e->cenc, (const struct wmtcmd_base *)&d[0]);
+        } else {
+            struct wmtcmd_render_setbuffer sb[B];
+            struct wmtcmd_render_draw_indirect di[B];
+            struct wmtcmd_render_draw_indexed_indirect dii[B];
+            int indexed = c->kind == MC_DRAW_INDEXED_INDIRECT;
+            memset(sb, 0, n * sizeof sb[0]);
+            if (indexed) memset(dii, 0, n * sizeof dii[0]); else memset(di, 0, n * sizeof di[0]);
+            for (i = 0; i < n; i++) {
+                UINT64 off = c->u.ind.off + (UINT64)(k + i) * c->u.ind.stride;
+                void *draw = indexed ? (void *)&dii[i] : (void *)&di[i];
+                /* the converter's draw parameters: this record, as exec_draw binds them */
+                sb[i].type = WMTRenderCommandSetVertexBuffer;
+                sb[i].buffer = c->u.ind.args->buffer; sb[i].offset = off; sb[i].index = 4;
+                sb[i].next.ptr = draw;
+                if (indexed) {
+                    dii[i].type = WMTRenderCommandDrawIndexedIndirect;
+                    dii[i].primitive_type = mad_prim(e->topo);
+                    dii[i].index_type = e->ib_type;
+                    dii[i].index_buffer = e->ib->buffer;
+                    dii[i].index_buffer_offset = e->ib_off;
+                    dii[i].indirect_args_buffer = c->u.ind.args->buffer;
+                    dii[i].indirect_args_offset = off;
+                    dii[i].next.ptr = i + 1 < n ? (void *)&sb[i + 1] : NULL;
+                } else {
+                    di[i].type = WMTRenderCommandDrawIndirect;
+                    di[i].primitive_type = mad_prim(e->topo);
+                    di[i].indirect_args_buffer = c->u.ind.args->buffer;
+                    di[i].indirect_args_offset = off;
+                    di[i].next.ptr = i + 1 < n ? (void *)&sb[i + 1] : NULL;
+                }
+            }
+            MTLRenderCommandEncoder_encodeCommands(e->renc, (const struct wmtcmd_base *)&sb[0]);
+            e->pass_draws += n;
+        }
+        e->draws += n;
+    }
+    InterlockedExchangeAdd(&g_ifast_records, (LONG)rest);
+    if ((InterlockedIncrement(&g_ifast_calls) % 20000) == 1)
+        d3d12_log("[madeira-d3d12] indirect-fast: %ld calls, %ld records encoded without per-record setup\n",
+                  (long)g_ifast_calls, (long)g_ifast_records);
+}
+
+/* madeira-bcd: the first three replays of every refusal reason, with what
+ * decided it (the pipeline, its converter and emulation, the encoders, and
+ * how many draws record 0 encoded). */
+static void mad_ifr_detail(const struct mad_exec *e, const struct mad_cmd *c, int why, int drew) {
+    static volatile LONG said[IFR_N];
+    const struct mad_pso *p = c->kind == MC_DISPATCH_INDIRECT ? e->cpso : e->pso;
+    if (why == IFR_USED || InterlockedIncrement(&said[why]) > 3) return;
+    d3d12_log("[madeira-d3d12] indirect-fast: refused (%s): %s, %u records of stride %u; pipeline '%s' backend %u "
+              "gs_emu %d tess %d/%d/%d; render encoder %s, compute encoder %s, index buffer %s; record 0 encoded %d\n",
+              g_ifr_names[why], c->kind == MC_DISPATCH_INDIRECT ? "dispatch" : c->kind == MC_DRAW_INDEXED_INDIRECT ? "indexed draw" : "draw",
+              c->u.ind.count, c->u.ind.stride, p ? p->vs_name : "-", p ? p->backend : 0u, p ? p->gs_emu : -1,
+              p && p->tess ? 1 : 0, p && p->tess_strip ? 1 : 0, p ? p->has_tess : 0,
+              e->renc ? "open" : "none", e->cenc ? "open" : "none", e->ib && e->ib->buffer ? "bound" : "none", drew);
+}
+
 /* madeira-bcd: during a CAP frame, every clear and copy with its target's
  * identity and alias report -- clear-only passes are not captured as images,
  * and a copy into memory shared with a live target is a corruption source. */
@@ -10403,9 +10557,18 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
             if (c->kind != MC_DISPATCH_INDIRECT && e.pso && e.pso->gs_emu == 2)   /* madeira-bcd */
                 tess = exec_tess_indirect_prep(&e, &t, &toff);
             for (k = 0; k < c->u.ind.count; k++) {
+                unsigned drawn = e.draws;
                 t.u.ind.off = (t.u.ind.args == c->u.ind.args ? c->u.ind.off : coff) + (UINT64)k * c->u.ind.stride;
                 if (tess) { e.tind_buf = e.q->device->k_ring; e.tind_off = toff + (UINT64)k * 16; }
                 if (c->kind == MC_DISPATCH_INDIRECT) exec_dispatch(&e, &t); else exec_draw(&e, &t);
+                /* madeira-bcd: indirect-fast -- record 0 was encoded, the rest share its state */
+                /* madeira-doge: not for the clamped copy of a count buffer, tessellation's own argument records or mesh records, which this fork adds */
+                if (!k && t.u.ind.args == c->u.ind.args && !tess && c->kind != MC_DISPATCH_MESH_INDIRECT && mad_indirect_fast_on()) {
+                    int why = e.draws != drawn + 1 ? IFR_NOT_DRAWN : exec_indirect_fast_why(&e, c);
+                    mad_ifr_note(why, c->u.ind.count);
+                    if (why != IFR_USED) mad_ifr_detail(&e, c, why, (int)(e.draws - drawn));
+                    if (why == IFR_USED) { exec_indirect_rest(&e, c); break; }
+                }
             }
             e.tind_buf = 0; e.tind_off = 0;
             if (g_sd_state > 0 && g_ic_frames && c->kind != MC_DISPATCH_MESH_INDIRECT) mad_ic_note(&e, c);   /* madeira-bcd: ind-count */
