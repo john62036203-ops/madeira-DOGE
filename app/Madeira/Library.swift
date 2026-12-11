@@ -3147,6 +3147,11 @@ struct LibraryDetail: View {
     @State private var findCover = false
     @State private var remove = false
     @State private var leaving = false
+    // madeira-doge (owner's request, 2026-12-11): "Paste Settings" replaces the game's whole config with the clipboard.
+    @State private var pasteConfigAsk = false
+    @State private var pasteConfigText = ""
+    @State private var pasteConfigNote = ""
+    private var pasteConfigLines: Int { pasteConfigText.split(separator: "\n").count }
     @State private var error: String?
     @State private var copiedLink = false
     /// Settings › Sync engine, read when the details open: the fastsync switches
@@ -3309,6 +3314,31 @@ struct LibraryDetail: View {
                     Button("Copy Settings", systemImage: "doc.on.doc") {   // upstream #461
                         UIPasteboard.general.string = bcd.configText.isEmpty ? "# Default configuration" : bcd.configText
                     }
+                    // madeira-doge: the owner gets a whole config as text in chat; this puts it in place without the
+                    // Files app (save, pick the folder, replace). Nothing is written until the dialog is confirmed.
+                    Button("Paste Settings (replace all)", systemImage: "doc.on.clipboard") {
+                        let raw = (UIPasteboard.general.string ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                        let lines = raw.split(separator: "\n", omittingEmptySubsequences: true).map { $0.trimmingCharacters(in: .whitespaces) }
+                        let settings = lines.filter { !$0.hasPrefix("#") && $0.contains("=") }
+                        if settings.isEmpty {
+                            pasteConfigNote = "The clipboard has no config lines (key = value). Nothing was changed."
+                        } else {
+                            pasteConfigText = lines.joined(separator: "\n") + "\n"
+                            pasteConfigAsk = true
+                        }
+                    }
+                    .confirmationDialog("Replace this game's whole config with the \(pasteConfigLines) lines on the clipboard?",
+                                        isPresented: $pasteConfigAsk, titleVisibility: .visible) {
+                        Button("Replace", role: .destructive) {
+                            GameProfile(windowsPath: entry.windowsPath).text = pasteConfigText
+                            reloadBCD()
+                            let n = pasteConfigLines
+                            pasteConfigNote = "Replaced: \(n) lines. They apply at the game's next start."
+                            LogStore.shared.log("[game-cfg] madeira-doge: config replaced from the clipboard, \(n) lines")
+                        }
+                        Button("Cancel", role: .cancel) { }
+                    }
+                    if !pasteConfigNote.isEmpty { Text(pasteConfigNote).font(.footnote).foregroundStyle(.secondary) }
                 } header: { Text("This game's config") } footer: {
                     Text("Lines in madeira.cfg's format for this game only. A key set here wins over madeira.cfg wherever the runtime reads it, env.NAME lines are exported after madeira.cfg's, and dxmt options are added to madeira.cfg's. Applies from the next start.")
                 }
