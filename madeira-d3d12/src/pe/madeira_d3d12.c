@@ -21334,7 +21334,10 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
     if (d->texture && !s->texture) {           /* upload: buffer -> texture */
         const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *f = &src->PlacedFootprint;
         UINT w, h, dd;
-        if (d->mip_drop) { UINT lv, sl, pl; mad_subresource_plane(d, dst->SubresourceIndex, &lv, &sl, &pl); if (lv < d->mip_drop) return; }   /* madeira-doge: tex-mip-drop */
+        if (d->mip_drop) { UINT lv, sl, pl; mad_subresource_plane(d, dst->SubresourceIndex, &lv, &sl, &pl);
+            if (lv < d->mip_drop) { static volatile LONG n_up; LONG n = InterlockedIncrement(&n_up);   /* madeira-doge: counted, see the texture-to-texture case */
+                if (n == 1 || (n % 5000) == 0) d3d12_log("[madeira-d3d12] tex-mip-drop: %ld uploads to a dropped mip skipped (expected)\n", n);
+                return; } }   /* madeira-doge: tex-mip-drop */
         c = mad_list_push(l, MC_COPY_B2T);
         if (!c) return;
         mad_subresource_plane(d, dst->SubresourceIndex, &c->u.bt.level, &c->u.bt.slice, &c->u.bt.plane);
@@ -21387,9 +21390,28 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
     if (s->texture && d->texture) {            /* texture -> texture */
         UINT w, h, dd;
         if (d->mip_drop || s->mip_drop) {   /* madeira-doge: tex-mip-drop */
-            UINT lv, sl, pl;
-            mad_subresource_plane(d, dst->SubresourceIndex, &lv, &sl, &pl); if (lv < d->mip_drop) return;
-            mad_subresource_plane(s, src->SubresourceIndex, &lv, &sl, &pl); if (lv < s->mip_drop) return;
+            UINT lv, sl, pl, dlv;
+            mad_subresource_plane(d, dst->SubresourceIndex, &dlv, &sl, &pl);
+            mad_subresource_plane(s, src->SubresourceIndex, &lv, &sl, &pl);
+            /* madeira-doge (2026-12-12, God of War Ragnarok at tex-mip-drop-min = 1024: surfaces of coloured noise). A copy
+             * out of a mip that was dropped has nothing to read, so it is skipped; when its destination mip exists, that
+             * destination keeps whatever was in it. Counted and described here so a log shows whether this is what the
+             * noise is: how many such copies, and what the first destinations are. Nothing else changes. */
+            if (lv < s->mip_drop && dlv >= d->mip_drop) {
+                static volatile LONG n_lost; LONG n = InterlockedIncrement(&n_lost);
+                if (n <= 24 || (n % 2000) == 0)
+                    d3d12_log("[madeira-d3d12] tex-mip-drop: copy #%ld out of a dropped mip is skipped and its destination mip is live: "
+                              "src %ux%u x%u fmt %u mip %u (dropped %u) -> dst %ux%u x%u fmt %u flags 0x%x mip %u slice %u (dropped %u)\n",
+                              n, (unsigned)s->desc.Width, (unsigned)s->desc.Height, (unsigned)s->desc.DepthOrArraySize, (unsigned)s->desc.Format,
+                              lv, s->mip_drop, (unsigned)d->desc.Width, (unsigned)d->desc.Height, (unsigned)d->desc.DepthOrArraySize,
+                              (unsigned)d->desc.Format, (unsigned)d->desc.Flags, dlv, dst->SubresourceIndex / (d->desc.MipLevels ? d->desc.MipLevels : 1), d->mip_drop);
+            } else if (lv < s->mip_drop || dlv < d->mip_drop) {
+                static volatile LONG n_both; LONG n = InterlockedIncrement(&n_both);
+                if (n == 1 || (n % 5000) == 0)
+                    d3d12_log("[madeira-d3d12] tex-mip-drop: %ld texture-to-texture copies skipped with the destination mip dropped too (harmless)\n", n);
+            }
+            if (dlv < d->mip_drop) return;
+            if (lv < s->mip_drop) return;
         }
         c = mad_list_push(l, MC_COPY_T2T);
         if (!c) return;
