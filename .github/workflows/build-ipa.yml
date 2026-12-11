@@ -1230,6 +1230,10 @@ jobs:
       - name: Patch DXMT GS/TS draw-argument marshal loops
         continue-on-error: true
         run: python3 tools/patch-dxmt-gsts-marshal.py
+      # madeira-doge: env.MADEIRA_LIB_SPOOL = 1 maps shader library bytes from a file instead of copying them into the native heap.
+      - name: Patch winemetal library spool
+        continue-on-error: true
+        run: python3 tools/patch-dxmt-lib-spool.py
       # willfaust/dxmt f25e5568d: d3d9.customDriver (Older NVIDIA card for Fallout 3 / New Vegas, D3D9Identity).
       - name: Patch DXMT d3d9.customDriver
         continue-on-error: true
