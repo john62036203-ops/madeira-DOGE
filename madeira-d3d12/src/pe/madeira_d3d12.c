@@ -4221,6 +4221,37 @@ static int mad_readback_swap_on(void) {
     }
     return on;
 }
+/* madeira-bcd: PIPELINE CACHE WARM-UP (madeira.cfg / a game's config pso-warm =
+ * N, 1-4 parallel compiles; default 0). A lazy pipeline is compiled at its first
+ * draw. Metal keeps what it compiled in its on-disk cache across sessions and
+ * builds, so a pipeline this device has built before takes 0.3-0.5 ms there and a
+ * new one 35-47 ms (GTA V Enhanced, builds 447-451, where new ones came in bursts
+ * that froze the game for 100-400 ms). With the switch on, every lazy pipeline is
+ * handed to winemetal when the game creates it (MadeiraCtl op 44,
+ * winemetal in DXMT): DXMT's own builder compiles the same
+ * descriptor on a utility-QoS queue and releases the pipeline at once, so only
+ * the compile is kept, in Metal's cache, and memory stays as lazy creation left
+ * it. The game's thread does not wait. A winemetal without op 44 answers 0 and
+ * the warm-up turns itself off. */
+struct mad_pso_warm_req { UINT64 device, info, vd; };
+static void mad_pso_warm(obj_handle_t device, const void *info, const void *vd, UINT kind) {
+    static int on = -1;
+    static volatile LONG sent;
+    struct madeira_ctl_args a; struct mad_pso_warm_req r;
+    if (on < 0) { on = mad_cfg_int_pe("pso-warm", 0) > 0;   /* pipeline cache warm-up: N background compiles of every lazy pipeline at creation (1-4; 0 = off) */
+                  if (on) d3d12_log("[madeira-d3d12] pso-warm: lazy pipelines are compiled once in the background when the game creates them (madeira.cfg pso-warm)\n"); }
+    if (!on || !device || !info) return;
+    r.device = device; r.info = (UINT64)(ULONG_PTR)info; r.vd = (UINT64)(ULONG_PTR)vd;
+    memset(&a, 0, sizeof a); a.op = 44; a.len = kind; a.ptr = (UINT64)(ULONG_PTR)&r;   /* madeira-doge: 44 here; upstream's 10 is this fork's SIMD-width op */
+    MadeiraCtl(&a);   /* winemetal copies the descriptors before it returns */
+    if (!a.ret) {
+        on = 0;
+        d3d12_log("[madeira-d3d12] pso-warm: winemetal took no warm-up request (no op 44, or remote mode); warm-up off\n");
+        return;
+    }
+    if (InterlockedIncrement(&sent) == 1)
+        d3d12_log("[madeira-d3d12] pso-warm: first pipeline handed to the warm-up queues\n");
+}
 
 static int mad_rtvp_eq(const struct mad_rtvp *a, const struct mad_rtvp *b) {
     return a->level == b->level && a->slice == b->slice && a->layers == b->layers && a->plane == b->plane;
@@ -19952,6 +19983,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
                           (unsigned)sizeof(struct mad_pso), (unsigned)sizeof(struct WMTVertexDescriptorInfo)); }
             p->lazy = 1; p->rp = rp; p->has_vd = has_vd; if (has_vd) p->vd = mad_intern(&vd, sizeof vd);
             p->device_handle = d->mtl_device;
+            mad_pso_warm(p->device_handle, &p->rp, has_vd ? &vd : NULL, has_vd ? 1 : 0);   /* madeira-bcd pso-warm: opt-in, default off */
         } else {
             obj_handle_t err = 0;
             p->rps = mad_new_render_pipeline(d->mtl_device, &rp, has_vd ? &vd : NULL, &err, p->vs_name);   /* dual-source-drop */
@@ -20282,6 +20314,9 @@ static HRESULT device_CreateComputePipelineState_impl(ID3D12Device *This,
     if (!p->tg[2]) { p->tg[2] = 1; }
     if (mad_pso_lazy_on()) {   /* built at its first dispatch (mad_cpso_realize) */
         p->lazy_cs = 1; p->device_handle = d->mtl_device;
+        memset(&ci, 0, sizeof ci);   /* the descriptor mad_cpso_realize builds */
+        ci.compute_function = p->vs_fn;
+        mad_pso_warm(p->device_handle, &ci, NULL, 2);   /* pso-warm */
         hr = pso_QI((ID3D12PipelineState *)p, riid, out);
         pso_Release((ID3D12PipelineState *)p);
         return hr;

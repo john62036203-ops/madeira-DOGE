@@ -1431,6 +1431,15 @@ jobs:
       - name: Patch winemetal frame workgroup tick
         run: python3 tools/patch-winemetal-frame-wg.py
 
+      # madeira-doge (from Madeira/BCD), opt-in and off by default: pso-warm = N
+      # compiles each lazy Direct3D 12 pipeline once in the background when the
+      # game creates it (MadeiraCtl op 44). A moved anchor only leaves the
+      # switch without effect.
+      - name: Patch winemetal pipeline cache warm-up
+        run: |
+          cp dxmt/src/winemetal/unix/winemetal_unix.c "$RUNNER_TEMP/winemetal_unix.pre-pso-warm.c"
+          python3 tools/patch-winemetal-pso-warm.py || { echo "::warning::pso-warm was not applied"; cp "$RUNNER_TEMP/winemetal_unix.pre-pso-warm.c" dxmt/src/winemetal/unix/winemetal_unix.c; }
+
       # WoW64's 32-bit Windows farm (app/Madeira/i386-windows), which upstream
       # builds from the pinned wine and DXMT (build/wine-i386) and does not
       # commit. Cached per wine/DXMT revision; a failure only leaves 32-bit
