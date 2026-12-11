@@ -78,6 +78,16 @@ python3 "$R/tools/patch-dxgi-x64-entry.py" "$OUT/src/dxgi_factory.cpp" || fail "
 # The adapter with the D3DKMT UMD version (run-time switch MADEIRA_KMT_ADAPTER), also on a copy.
 cp "$G/dxgi_adapter.cpp" "$OUT/src/dxgi_adapter.cpp"
 python3 "$R/tools/patch-dxgi-umd-version.py" "$OUT/src/dxgi_adapter.cpp" || fail "tools/patch-dxgi-umd-version.py did not apply"
+# madeira-doge (from Madeira/BCD): video-memory budget-change events (run-time switch
+# env.MADEIRA_DXGI_BUDGET_EVENTS = 1, off by default). Opt-in for one game, so a
+# missed anchor must not cost every game dxgi-src.dll: the copy is restored and
+# the build goes on.
+cp "$OUT/src/dxgi_adapter.cpp" "$OUT/src/dxgi_adapter.pre-budget.cpp"
+python3 "$R/tools/patch-dxgi-budget-events.py" "$OUT/src/dxgi_adapter.cpp" || {
+    cp "$OUT/src/dxgi_adapter.pre-budget.cpp" "$OUT/src/dxgi_adapter.cpp"
+    echo "::warning::tools/patch-dxgi-budget-events.py did not apply: dxgi-src.dll is built without budget events (env.MADEIRA_DXGI_BUDGET_EVENTS has no effect)"
+}
+rm -f "$OUT/src/dxgi_adapter.pre-budget.cpp"
 # The output with a real WaitForVBlank (60 Hz tick), also on a copy: EXVS2's
 # vblank-counting thread spun its 32-bit counter over in ~97 s without it.
 cp "$G/dxgi_output.cpp" "$OUT/src/dxgi_output.cpp"
