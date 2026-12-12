@@ -218,7 +218,7 @@ extension ControlPresetLayout {
         // The camera: the whole screen is a floating right stick. First, so every other control lies over it.
         add("Look", nil, nil, nil, 64, W / 2, H / 2)
         // Left hand: the stick, aiming above blocking beside it, weapons and system on top.
-        add("LS", nil, nil, nil, 132, left + 82, bottom - 67)
+        add("LSrun", nil, nil, nil, 132, left + 82, bottom - 67)   // sprints (a short L3) when pushed to the rim
         add("LT~", "瞄準", "plus.viewfinder", "guard", 60, left + 206, bottom - 137)
         add("LB", "格擋", "shield.fill", "guard", 70, left + 206, bottom - 60)
         add("Menu", "選單", "line.3.horizontal", nil, 46, left + 27, top + 47)

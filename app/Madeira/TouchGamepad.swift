@@ -47,7 +47,7 @@ enum TouchPadAction {
     }
     static func supported(_ name: String) -> Bool {
         let p = parts(name)
-        return !p.isEmpty && p.allSatisfy { buttons[$0] != nil || ["LT", "RT", "LS", "RS", "Look"].contains($0) }
+        return !p.isEmpty && p.allSatisfy { buttons[$0] != nil || ["LT", "RT", "LS", "RS", "Look", "LSrun"].contains($0) }
     }
     static func vector(x: Double, y: Double) -> (Double, Double) {
         guard x.isFinite && y.isFinite else { return (0, 0) }
@@ -61,7 +61,7 @@ enum TouchPadAction {
             result.buttons |= buttons[n] ?? 0
             if n == "LT" { result.lt = 255 }
             if n == "RT" { result.rt = 255 }
-            if n == "LS" { result.lx = GamepadSample.axis(x); result.ly = GamepadSample.axis(y) }
+            if n == "LS" || n == "LSrun" { result.lx = GamepadSample.axis(x); result.ly = GamepadSample.axis(y) }   // "LSrun": the view adds a short L3 at full tilt
             if n == "RS" || n == "Look" { result.rx = GamepadSample.axis(x); result.ry = GamepadSample.axis(y) }
         }
         return result
@@ -131,7 +131,11 @@ struct TouchPadSurface: UIViewRepresentable {
 }
 
 final class TouchPadView: UIView {
-    private struct Finger { var owner: UUID; var start: CGPoint }
+    private struct Finger {
+        var owner: UUID; var start: CGPoint
+        // madeira-doge game layouts ("LSrun"): pushed to the rim, L3 is held for a moment (the game's sprint), once per push
+        var sprinted = false; var l3Until: CFTimeInterval = 0; var last = GamepadSample()
+    }
     private var fingers: [ObjectIdentifier: Finger] = [:]
     private var control = UUID()
     private var action = ""
@@ -205,15 +209,37 @@ final class TouchPadView: UIView {
     private func update(_ touches: Set<UITouch>) {
         guard UIApplication.shared.applicationState == .active else { interrupted(); return }
         for touch in touches {
-            guard let finger = fingers[ObjectIdentifier(touch)] else { continue }
+            let key = ObjectIdentifier(touch)
+            guard var finger = fingers[key] else { continue }
             let point = touch.location(in: self)
             let radius = action == "Look" ? CGFloat(70) : max(1, bounds.width * 0.35)   // madeira-doge: the look area is a floating stick
-            let (x, y) = TouchPadAction.vector(x: Double((point.x - finger.start.x) / radius),
-                                              y: Double((finger.start.y - point.y) / radius))
-            GamepadInput.shared.touch(owner: finger.owner, control: control,
-                value: TouchPadAction.sample(action, x: x, y: y))
+            let rawX = Double((point.x - finger.start.x) / radius), rawY = Double((finger.start.y - point.y) / radius)
+            let (x, y) = TouchPadAction.vector(x: rawX, y: rawY)
+            var value = TouchPadAction.sample(action, x: x, y: y)
+            if action == "LSrun" {   // madeira-doge game layouts: sprint at full tilt
+                let tilt = hypot(rawX, rawY), now = CACurrentMediaTime()
+                if tilt >= 1.0 && !finger.sprinted {
+                    finger.sprinted = true
+                    finger.l3Until = now + 0.15
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 170_000_000)
+                        self?.endSprintPulse(key)
+                    }
+                } else if tilt < 0.6 {
+                    finger.sprinted = false
+                }
+                finger.last = value
+                if now < finger.l3Until { value.buttons |= 0x0040 }
+                fingers[key] = finger
+            }
+            GamepadInput.shared.touch(owner: finger.owner, control: control, value: value)
             changed?(CGSize(width: x, height: -y), true)
         }
+    }
+    /// The L3 of a sprint push is let go even when the finger has not moved since.
+    private func endSprintPulse(_ key: ObjectIdentifier) {
+        guard action == "LSrun", let finger = fingers[key] else { return }
+        GamepadInput.shared.touch(owner: finger.owner, control: control, value: finger.last)
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }

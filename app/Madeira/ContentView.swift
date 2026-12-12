@@ -4188,7 +4188,7 @@ enum ControlAction: Codable, Equatable, Hashable {
     }
     var isPad: Bool { if case .pad = self { return true }; return false }
     var padName: String? { if case .pad(let name) = self { return name }; return nil }
-    var isPadStick: Bool { padName == "LS" || padName == "RS" }
+    var isPadStick: Bool { padName == "LS" || padName == "RS" || padName == "LSrun" }   // "LSrun": the left stick that sprints at full tilt (madeira-doge game layouts)
 
     // ------------------------------------------------------------------
     // HOW A VIRTUAL CONTROLLER BUTTON IS DRAWN. The shape is part of the
@@ -4248,7 +4248,7 @@ enum ControlAction: Codable, Equatable, Hashable {
         case .keyboardToggle:  return "⌨"
         case .joystickWASD:    return "WASD"
         case .joystickArrows:  return "↕"
-        case .pad(let n):      return n
+        case .pad(let n):      return n == "LSrun" ? "LS" : n
         case .key(let vk):     return ControlAction.keyLabel(vk)
         }
     }
