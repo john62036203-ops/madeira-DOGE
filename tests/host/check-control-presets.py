@@ -106,7 +106,7 @@ require(ids.count == expected.count, "built-in controls have distinct ids")
 
 // --- The Xbox controller preset as data: what a user is offered and what each button does.
 let builtIn = ControlPresetStore.builtIns
-require(builtIn.count == 1 && builtIn[0].id == ControlPresetLayout.xboxID && builtIn[0].name == "Xbox controller",
+require(builtIn.count == 2 && builtIn[1].id == ControlPresetLayout.gowID && builtIn[0].id == ControlPresetLayout.xboxID && builtIn[0].name == "Xbox controller",
         "one built-in, listed as \"Xbox controller\"")
 require(builtIn[0].controls.count == 18 && Set(builtIn[0].controls.compactMap { $0.action.padName }) == Set(expected),
         "the built-in binds the 18 controller inputs, none twice")

@@ -63,6 +63,8 @@ struct ControlPresetScreen: Equatable {
 enum ControlPresetLayout {
     static let xboxID = "builtin.xbox"
     static let xboxName = "Xbox controller"
+    static let gowID = "builtin.gow"
+    static let gowName = "God of War"
     /// Mirrors `TouchControlsModel.baseDiameter`.
     static let baseDiameter = 64.0
 
@@ -81,7 +83,7 @@ enum ControlPresetLayout {
     /// for a round button, the pad button's own shape otherwise (a wide
     /// shoulder, a Start/Select pill), centred on its normalised position.
     static func box(_ c: TouchControl, screen s: ControlPresetScreen) -> CGRect {
-        let z = c.action.controlSize(diameter: CGFloat(baseDiameter * c.scale))
+        let z = c.drawnSize(diameter: CGFloat(baseDiameter * c.scale))
         return CGRect(x: c.nx * s.width - Double(z.width) / 2, y: c.ny * s.height - Double(z.height) / 2,
                       width: Double(z.width), height: Double(z.height))
     }
@@ -181,12 +183,73 @@ enum ControlPresetLayout {
     }
 }
 
+extension ControlPresetLayout {
+    /// madeira-doge game layouts: God of War (2018) and Ragnarök, for thumbs.
+    ///
+    ///   選單 地圖                                   斯巴達之怒 (L3+R3)
+    ///   刃 矛 斧 (D-pad)                      符文輕 (LB+RB)  符文重 (LB+RT)
+    ///                                                 同伴 (X)
+    ///            瞄準 (LT, latched)     召回 (Y)  重攻擊 (RT)  鎖定 (R3)
+    ///   LS       格擋 (LB)   [look]     互動 (B)  閃避 (A)     輕攻擊 (RB)
+    ///
+    /// Every control is an XInput mapping drawn with the game's meaning. The
+    /// combinations are one button each, aiming is a latch (one tap in, one tap
+    /// out) and the middle of the screen is a floating right stick. Laid out for
+    /// a 402 pt high phone from the safe-area edges; a taller screen keeps the
+    /// lower rows at their distance from the bottom.
+    static func gow(for screen: ControlPresetScreen) -> [TouchControl] {
+        let s = screen.landscape
+        let W = s.width, H = s.height
+        guard W > 0, H > 0 else { return [] }
+        let (L, R, T, B) = margins(s)
+        let left = L + 4, right = W - R - 4, top = T, bottom = H - max(B, 21)
+        var out: [TouchControl] = []
+        func add(_ name: String, _ caption: String?, _ symbol: String?, _ tint: String?, _ diameter: Double,
+                 _ x: Double, _ y: Double, wide: Bool = false) {
+            var c = TouchControl()
+            c.action = .pad(name)
+            c.caption = caption; c.symbol = symbol; c.tint = tint
+            if wide { c.wide = true }
+            c.scale = diameter / baseDiameter
+            c.nx = x / W
+            c.ny = y / H
+            out.append(c)
+        }
+        // Left hand: the stick, aiming above blocking beside it, weapons and system on top.
+        add("LS", nil, nil, nil, 132, left + 82, bottom - 67)
+        add("LT~", "瞄準", "plus.viewfinder", "guard", 60, left + 206, bottom - 137)
+        add("LB", "格擋", "shield.fill", "guard", 70, left + 206, bottom - 60)
+        add("Menu", "選單", "line.3.horizontal", nil, 46, left + 27, top + 47)
+        add("View", "地圖", "map.fill", nil, 46, left + 81, top + 47)
+        add("D←", "刃", nil, nil, 46, left + 30, top + 106)
+        add("D↑", "矛", nil, nil, 46, left + 84, top + 106)
+        add("D→", "斧", nil, nil, 46, left + 138, top + 106)
+        // Right hand: light attack under the thumb, the rest around it.
+        add("RB", "輕攻擊", "arrow.up.right", "attack", 92, right - 46, bottom - 49)
+        add("RT", "重攻擊", "hammer.fill", "attack", 78, right - 143, bottom - 122)
+        add("A", "閃避", "arrow.right.to.line", "guard", 70, right - 155, bottom - 34)
+        add("R3", "鎖定", "scope", nil, 60, right - 46, bottom - 139)
+        add("B", "互動", "hand.tap.fill", nil, 56, right - 242, bottom - 61)
+        add("Y", "召回", "arrow.uturn.backward", nil, 52, right - 232, bottom - 141)
+        add("X", "同伴", "location.north.fill", nil, 52, right - 122, bottom - 205)
+        // Combinations, one button each.
+        add("LB+RB", "符文輕", "diamond", "attack", 56, right - 242, top + 106, wide: true)
+        add("LB+RT", "符文重", "diamond.fill", "attack", 56, right - 130, top + 106, wide: true)
+        add("L3+R3", "斯巴達之怒", "flame.fill", "special", 60, right - 155, top + 52, wide: true)
+        // The camera: a floating right stick in the free middle.
+        add("Look", nil, nil, nil, 83, W / 2 - 15, H * 0.55)
+        return out
+    }
+}
+
 /// The layout list: built-ins (read-only, in code), then the user's own
 /// (persisted). Pure value type; `ControlPresetsModel` owns the file.
 struct ControlPresetStore: Equatable {
     static let builtIns: [ControlPreset] = [
         ControlPreset(id: ControlPresetLayout.xboxID, name: ControlPresetLayout.xboxName,
                       controls: ControlPresetLayout.xbox(for: .referencePhone)),
+        ControlPreset(id: ControlPresetLayout.gowID, name: ControlPresetLayout.gowName,
+                      controls: ControlPresetLayout.gow(for: .referencePhone)),   // madeira-doge game layouts
     ]
     static let maxNameLength = 40
 
@@ -286,6 +349,10 @@ struct ControlPresetStore: Equatable {
         var controls = p.controls
         if p.id == ControlPresetLayout.xboxID, let screen {
             let fitted = ControlPresetLayout.xbox(for: screen)
+            if !fitted.isEmpty { controls = fitted }
+        }
+        if p.id == ControlPresetLayout.gowID, let screen {   // madeira-doge game layouts
+            let fitted = ControlPresetLayout.gow(for: screen)
             if !fitted.isEmpty { controls = fitted }
         }
         return controls.map { c in

@@ -4197,7 +4197,7 @@ enum ControlAction: Codable, Equatable, Hashable {
     // its labels. Saved layouts keep their names ("Menu", "View", "D↑"); only
     // the drawing changes.
     // ------------------------------------------------------------------
-    enum PadFace { case round, wide, capsule, small }
+    enum PadFace { case round, wide, capsule, small, area }
 
     var padFace: PadFace? {
         guard let n = padName else { return nil }
@@ -4205,6 +4205,7 @@ enum ControlAction: Codable, Equatable, Hashable {
         case "LB", "RB", "LT", "RT": return .wide
         case "Menu", "View":         return .capsule
         case "L3", "R3":             return .small
+        case "Look":                 return .area     // madeira-doge game layouts: a free area that drives the right stick
         default:                     return .round
         }
     }
@@ -4234,6 +4235,7 @@ enum ControlAction: Codable, Equatable, Hashable {
         case .wide:    return CGSize(width: d * 1.6, height: d * 0.74)
         case .capsule: return CGSize(width: d * 1.2, height: d * 0.5)
         case .small:   return CGSize(width: d * 0.8, height: d * 0.8)
+        case .area:    return CGSize(width: d * 2.6, height: d * 1.7)
         default:       return CGSize(width: d, height: d)
         }
     }
@@ -4290,6 +4292,22 @@ struct TouchControl: Codable, Identifiable, Equatable {
     /// (PadKeyboardMouse): "A", "RT", "D↑", ...; "LS"/"RS" for a key stick.
     /// Optional, so layouts saved before it existed still decode.
     var padBinding: String?
+    /// madeira-doge game layouts: a pad control drawn with its own caption and
+    /// SF Symbol in place of its XInput name ("RB" reads as the game's light
+    /// attack), a tint ("attack", "guard", "special") and, when `wide`, as a
+    /// pill. All optional, so every layout saved before them still decodes.
+    var caption: String?
+    var symbol: String?
+    var tint: String?
+    var wide: Bool?
+
+    var isSkinned: Bool { caption != nil || symbol != nil }
+    /// The drawn size for a round button's diameter: a skinned control is a
+    /// circle, or a pill when `wide`; any other keeps its action's own shape.
+    func drawnSize(diameter d: CGFloat) -> CGSize {
+        guard isSkinned else { return action.controlSize(diameter: d) }
+        return wide == true ? CGSize(width: d * 1.9, height: d * 0.78) : CGSize(width: d, height: d)
+    }
 }
 
 final class TouchControlsModel: ObservableObject {
@@ -4332,7 +4350,7 @@ final class TouchControlsModel: ObservableObject {
     }
     /// The drawn frame: the diameter for round controls, the pad button's own
     /// shape otherwise (ControlAction.controlSize).
-    static func size(_ c: TouchControl) -> CGSize { c.action.controlSize(diameter: diameter(c)) }
+    static func size(_ c: TouchControl) -> CGSize { c.drawnSize(diameter: diameter(c)) }
 
     private var loading = false
     private static var url: URL {
@@ -4935,7 +4953,9 @@ struct TouchControlButton: View {
     /// The resting outline and the edit-mode selection ring, in the shape the
     /// control actually has.
     private var outline: AnyShape {
+        if control.isSkinned { return control.wide == true ? AnyShape(Capsule()) : AnyShape(Circle()) }   // madeira-doge game layouts
         switch control.action.padFace {
+        case .some(.area):    return AnyShape(RoundedRectangle(cornerRadius: 16))
         case .some(.wide):    return AnyShape(RoundedRectangle(cornerRadius: size.height * 0.30))
         case .some(.capsule): return AnyShape(Capsule())
         default:              return AnyShape(Circle())
@@ -4983,7 +5003,51 @@ struct TouchControlButton: View {
                 .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.85))
                 .frame(width: size.width, height: size.height)
                 .glassFace(GlassShape(capsule: true))
+        case .area:
+            // madeira-doge game layouts: the look area stays out of the picture's way.
+            Text("視角")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(isDown ? 0.55 : 0.22))
+                .frame(width: size.width, height: size.height)
+                .background(RoundedRectangle(cornerRadius: 16).fill(.white.opacity(isDown ? 0.07 : 0.02)))
         }
+    }
+
+    // madeira-doge game layouts: a pad control with its own caption and symbol.
+    private var skinTint: Color? {
+        switch control.tint {
+        case "attack":  return Color(red: 0.91, green: 0.64, blue: 0.24)
+        case "guard":   return Color(red: 0.50, green: 0.70, blue: 0.85)
+        case "special": return Color(red: 0.88, green: 0.38, blue: 0.29)
+        default:        return nil
+        }
+    }
+    @ViewBuilder private var skinnedFace: some View {
+        let isWide = control.wide == true
+        let h = size.height
+        Group {
+            if isWide {
+                HStack(spacing: 4) {
+                    if let g = control.symbol { Image(systemName: g).font(.system(size: h * 0.36, weight: .semibold)) }
+                    if let t = control.caption {
+                        Text(t).font(.system(size: h * 0.30, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.6)
+                    }
+                }
+                .padding(.horizontal, 6)
+            } else {
+                VStack(spacing: 1) {
+                    if let g = control.symbol { Image(systemName: g).font(.system(size: h * 0.30, weight: .semibold)) }
+                    if let t = control.caption {
+                        Text(t).font(.system(size: max(9, h * (control.symbol == nil ? 0.36 : 0.19)), weight: .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                    }
+                }
+                .padding(.horizontal, 3)
+            }
+        }
+        .foregroundStyle(.white.opacity(isDown ? 1.0 : 0.9))
+        .frame(width: size.width, height: size.height)
+        .glassFace(isWide ? GlassShape(capsule: true, tint: skinTint) : GlassShape(circle: true, tint: skinTint))
     }
 
     var body: some View {
@@ -5010,7 +5074,7 @@ struct TouchControlButton: View {
                     .frame(width: diameter, height: diameter)
                     .glassFace(GlassShape(circle: true))
             } else if control.action.isPad {
-                padFace
+                if control.isSkinned { skinnedFace } else { padFace }
             } else {
                 // The label is the glass's content (see glassFace), so it is drawn
                 // on top of the glass rather than blurred underneath it.

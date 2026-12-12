@@ -38,8 +38,16 @@ enum TouchPadAction {
         "LB": 0x0100, "RB": 0x0200, "L3": 0x0040, "R3": 0x0080,
         "Menu": 0x0010, "View": 0x0020, "Guide": 0x0400
     ]
+    /// madeira-doge game layouts. A name may join inputs with "+" ("LB+RB":
+    /// both at once), end in "~" (a latch: one tap holds it, the next lets go)
+    /// and "Look" is a free area that drives the right stick.
+    static func isLatch(_ name: String) -> Bool { name.hasSuffix("~") }
+    static func parts(_ name: String) -> [String] {
+        (isLatch(name) ? String(name.dropLast()) : name).split(separator: "+").map(String.init)
+    }
     static func supported(_ name: String) -> Bool {
-        buttons[name] != nil || ["LT", "RT", "LS", "RS"].contains(name)
+        let p = parts(name)
+        return !p.isEmpty && p.allSatisfy { buttons[$0] != nil || ["LT", "RT", "LS", "RS", "Look"].contains($0) }
     }
     static func vector(x: Double, y: Double) -> (Double, Double) {
         guard x.isFinite && y.isFinite else { return (0, 0) }
@@ -48,12 +56,14 @@ enum TouchPadAction {
     }
     static func sample(_ name: String, x: Double = 0, y: Double = 0) -> GamepadSample {
         var result = GamepadSample()
-        result.buttons = buttons[name] ?? 0
-        if name == "LT" { result.lt = 255 }
-        if name == "RT" { result.rt = 255 }
         let (x, y) = vector(x: x, y: y)
-        if name == "LS" { result.lx = GamepadSample.axis(x); result.ly = GamepadSample.axis(y) }
-        if name == "RS" { result.rx = GamepadSample.axis(x); result.ry = GamepadSample.axis(y) }
+        for n in parts(name) {
+            result.buttons |= buttons[n] ?? 0
+            if n == "LT" { result.lt = 255 }
+            if n == "RT" { result.rt = 255 }
+            if n == "LS" { result.lx = GamepadSample.axis(x); result.ly = GamepadSample.axis(y) }
+            if n == "RS" || n == "Look" { result.rx = GamepadSample.axis(x); result.ry = GamepadSample.axis(y) }
+        }
         return result
     }
 }
@@ -127,6 +137,7 @@ final class TouchPadView: UIView {
     private var action = ""
     private var changed: ((CGSize, Bool) -> Void)?
     private var previousSize = CGSize.zero
+    private var latched: UUID?   // madeira-doge game layouts: the hold of a latched ("~") control
 
     init() {
         super.init(frame: .zero)
@@ -152,8 +163,25 @@ final class TouchPadView: UIView {
             GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
         }
         fingers.removeAll()
+        if let owner = latched {
+            GamepadInput.shared.touch(owner: owner, control: control, value: nil)
+            latched = nil
+        }
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if TouchPadAction.isLatch(action) {   // madeira-doge game layouts: one tap holds, the next lets go
+            if let owner = latched {
+                GamepadInput.shared.touch(owner: owner, control: control, value: nil)
+                latched = nil
+                changed?(.zero, false)
+            } else {
+                let owner = UUID()
+                latched = owner
+                GamepadInput.shared.touch(owner: owner, control: control, value: TouchPadAction.sample(action))
+                changed?(.zero, true)
+            }
+            return
+        }
         for touch in touches {
             fingers[ObjectIdentifier(touch)] = Finger(owner: UUID(), start: touch.location(in: self))
         }
@@ -164,7 +192,8 @@ final class TouchPadView: UIView {
         guard UIApplication.shared.applicationState == .active else { interrupted(); return }
         for touch in touches {
             guard let finger = fingers[ObjectIdentifier(touch)] else { continue }
-            let point = touch.location(in: self), radius = max(1, bounds.width * 0.35)
+            let point = touch.location(in: self)
+            let radius = action == "Look" ? CGFloat(70) : max(1, bounds.width * 0.35)   // madeira-doge: the look area is a floating stick
             let (x, y) = TouchPadAction.vector(x: Double((point.x - finger.start.x) / radius),
                                               y: Double((finger.start.y - point.y) / radius))
             GamepadInput.shared.touch(owner: finger.owner, control: control,
@@ -179,6 +208,6 @@ final class TouchPadView: UIView {
             guard let finger = fingers.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
             GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
         }
-        if fingers.isEmpty { changed?(.zero, false) }
+        if fingers.isEmpty && latched == nil { changed?(.zero, false) }
     }
 }
