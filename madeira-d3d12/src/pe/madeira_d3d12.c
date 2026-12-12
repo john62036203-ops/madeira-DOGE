@@ -8369,6 +8369,22 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
         }
         MAD_SKIP(e); return;
     }
+    {   /* madeira-doge: skip-depth-only-min = N (default 0 = off). A draw into a pass with no colour target whose depth
+         * target is N or more pixels wide is dropped: God of War Ragnarok draws 1,000-1,300 of its 3,800-5,700 draws a frame
+         * into an 8192x4096 shadow atlas (about 9 of 55 ms of GPU time on an A18 Pro, perf-pass-split 2026-12-12). The atlas
+         * keeps what the game's own clears leave in it, so the picture loses its shadows. */
+        static int skip_min = -1; static volatile LONG skipped;
+        if (skip_min < 0) {
+            int v = (int)mad_cfg_int_pe("skip-depth-only-min", 0);   /* drop draws into depth-only passes whose depth target is at least this many pixels wide (0 = off); the picture loses those shadows */
+            skip_min = v > 0 ? v : 0;
+            if (skip_min) d3d12_log("[madeira-d3d12] madeira-doge: skip-depth-only-min = %d: draws into depth-only passes %d or more pixels wide are dropped\n", skip_min, skip_min);
+        }
+        if (skip_min && !e->nrt && e->depth && e->depth->width >= (UINT32)skip_min) {
+            LONG n = InterlockedIncrement(&skipped);
+            if (n == 1 || !(n % 200000)) d3d12_log("[madeira-d3d12] skip-depth-only-min: %ld draws dropped so far (%ux%u)\n", (long)n, (unsigned)e->depth->width, (unsigned)e->depth->height);
+            MAD_SKIP(e); return;
+        }
+    }
     if (g_census_on) { exec_capture_draw(e, c); exec_desc_check(e, e->rs, e->root, e->pso->vs_name); }   /* ml910/ml913 */
     /* ml1311 (upstream #462): madeira.cfg attachless-split = 1 gives every draw of an
      * attachment-less pass its own encoder. On Apple GPUs the fragment work of
