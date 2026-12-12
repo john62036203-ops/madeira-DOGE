@@ -561,6 +561,10 @@ jobs:
       - name: Patch wine so UDP binds to an interface address are not pinned to it
         run: python3 tools/patch-wine-udp-bind-any.py wine/server/sock.c
 
+      # [reg-save]: wineserver's 30 s registry save, timed; MADEIRA_REG_SAVE_SEC sets its period (default unchanged).
+      - name: Patch wineserver's periodic registry save (timing, period switch)
+        run: python3 tools/patch-wine-reg-save.py wine/server/registry.c
+
       # [poll-yield]: a locally answered zero-timeout wait yields one poll in
       # poll-yield-every (4) instead of 64 (EXVS2 polls a handle 7M times a
       # second in some battle phases).
