@@ -15019,8 +15019,20 @@ static UINT mad_mip_drop_why(const D3D12_RESOURCE_DESC *desc, int why, UINT k) {
     return k;
 }
 static UINT mad_mip_drop_for(const D3D12_RESOURCE_DESC *desc, D3D12_HEAP_TYPE heap_type, const struct WMTTextureInfo *ti) {
-    static int k = -1, min_side = 512, keep = 3; UINT bytes = 0, block = 0, mips, w, h, lng, sht, kk;
+    static int k = -1, min_side = 512, keep = 3, cap = 0; UINT bytes = 0, block = 0, mips, w, h, lng, sht, kk;
     if (k < 0) {
+        /* madeira-doge: tex-mip-cap = N (default 0 = off): the longest side a read-only block-compressed texture keeps.
+         * Every such texture loses exactly the mips larger than N, whatever its own size, or none when it cannot lose
+         * exactly those. God of War Ragnarok (2026-12-12, build 831) streams a texture in by creating the larger version
+         * and copying the smaller version's mips into it: 1024x1024 mip 0 -> 2048x2048 mip 1, 1024x64 mip 0 -> 4096x256
+         * mip 2. With tex-mip-drop = 1 both lose ONE mip, so the larger one's first live mip is the smaller one's dropped
+         * mip: the copy has nothing to read, is skipped, and the destination shows uninitialised memory (the coloured
+         * noise at tex-mip-drop-min = 1024, 24+ such copies logged). A cap is the same rule for the whole chain: a mip
+         * exists in the large texture exactly when the same-sized mip exists in the small one. When set it replaces
+         * tex-mip-drop's count and tex-mip-drop-min; tex-mip-drop-keep and tex-mip-drop-custom-heaps still apply. */
+        int cp = (int)mad_cfg_int_pe("tex-mip-cap", 0);
+        cap = cp <= 0 ? 0 : cp < 64 ? 64 : cp;
+        if (cap) d3d12_log("[madeira-d3d12] madeira-doge: tex-mip-cap = %d (read-only block-compressed textures keep no mip longer than this)\n", cap);
         int v = (int)mad_cfg_int_pe("tex-mip-drop", 0), m = (int)mad_cfg_int_pe("tex-mip-drop-min", 512);
         /* madeira-doge: tex-mip-drop-keep = mips a reduced texture keeps at least (default 3,
          * 1..3). MH Wilds (build 255) creates most streamed textures with 1-3 mips: 2113 of
@@ -15032,7 +15044,7 @@ static UINT mad_mip_drop_for(const D3D12_RESOURCE_DESC *desc, D3D12_HEAP_TYPE he
         d3d12_log("[madeira-d3d12] tex-mip-drop = %d (%s; textures from %d on the long side)\n", v,
                   v ? "read-only block-compressed textures lose their largest mips" : "off: every texture keeps all of its mips", m);
     }
-    if (!k) return 0;
+    if (!k && !cap) return 0;
     if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return mad_mip_drop_why(desc, MDW_KIND, 0);
     /* madeira-doge: tex-mip-drop-custom-heaps = 1 (default 0). God of War Ragnarok places
      * every texture in CUSTOM heaps (type 4), which are description-only here, so the
@@ -15058,6 +15070,14 @@ static UINT mad_mip_drop_for(const D3D12_RESOURCE_DESC *desc, D3D12_HEAP_TYPE he
     if (block != 4) return mad_mip_drop_why(desc, MDW_FORMAT, 0);
     mips = desc->MipLevels; w = (UINT)desc->Width; h = desc->Height;
     lng = w > h ? w : h; sht = w > h ? h : w;
+    if (cap) {   /* madeira-doge: tex-mip-cap -- exactly the mips above the cap, or none (a partial drop would break the chain again) */
+        UINT need = 0;
+        while (need < 8 && (lng >> need) > (UINT)cap) need++;
+        if (!need) return mad_mip_drop_why(desc, MDW_SMALL, 0);
+        if (mips < need + (UINT)keep) return mad_mip_drop_why(desc, MDW_MIPS, 0);
+        if ((w & ((4u << need) - 1)) || (h & ((4u << need) - 1)) || (sht >> need) < 4) return mad_mip_drop_why(desc, MDW_ALIGN, 0);
+        return mad_mip_drop_why(desc, MDW_DROPPED, need);
+    }
     if (lng < (UINT)min_side) return mad_mip_drop_why(desc, MDW_SMALL, 0);
     /* madeira-doge: a texture that cannot lose k mips loses as many as it can (k-1 .. 1)
      * instead of none -- a short chain or a size not divisible by 4 << k used to keep
