@@ -2239,6 +2239,7 @@ struct mad_exec {
     UINT64 vis_prev;            /* ml1088: the visibility slot the open encoder was last told to count into, ~0 = disabled */
     obj_handle_t enc_vis_buf;   /* ml1088: the slot chunk attached to the open encoder (a pass attribute) */
     unsigned pass_draws;        /* ml1098: draws encoded into the open render pass */
+    UINT64 pps_n; UINT8 pps_ind;   /* madeira-doge perf-pass-split-draws: the last draw's indices x instances, or an indirect record */
     /* ml1134: fence-chain = 6 */
     int f6_sync_needed;         /* a ResourceBarrier (or the list start) since the last sync point */
     int f6_list_start;          /* the next sync also waits for the device fence (other queue, earlier batch) */
@@ -2932,7 +2933,14 @@ static void exec_end(struct mad_exec *e) {
     e->f7_next_rts = 0;
     if (e->renc && g_fault_diag && e->diag_npso) mad_fault_label_render(e);   /* madeira-bcd */
     if (e->renc && e->pass_draws) {   /* madeira-doge: gpu-cb profile */
-        if (g_pps_active) {   /* perf-pass-split: every shader of this game is called mainPS, so a sampled pass is named by its targets */
+        if (g_pps_active == 2) {   /* perf-pass-split-draws: one draw per pass, named by its targets and its size class (a power of two) */
+            char nm[32]; const struct mad_resource *c0 = e->enc_nrt ? e->enc_rt[0] : NULL, *dz = e->enc_depth; UINT64 b = 1;
+            while (b * 2 <= e->pps_n && b < ((UINT64)1 << 40)) b *= 2;
+            if (e->pps_ind) snprintf(nm, sizeof nm, "%ux%u c%u indirect", c0 ? (unsigned)c0->width : dz ? (unsigned)dz->width : 0, c0 ? (unsigned)c0->height : dz ? (unsigned)dz->height : 0, (unsigned)e->enc_nrt);
+            else snprintf(nm, sizeof nm, "%ux%u c%u i%llu", c0 ? (unsigned)c0->width : dz ? (unsigned)dz->width : 0, c0 ? (unsigned)c0->height : dz ? (unsigned)dz->height : 0, (unsigned)e->enc_nrt,
+                          (unsigned long long)(e->pps_n ? b : 0));
+            mad_cbprof_note(e->cb, nm);
+        } else if (g_pps_active) {   /* perf-pass-split: every shader of this game is called mainPS, so a sampled pass is named by its targets */
             char nm[32]; const struct mad_resource *c0 = e->enc_nrt ? e->enc_rt[0] : NULL, *dz = e->enc_depth;
             snprintf(nm, sizeof nm, "%ux%u c%u pf%u d%u %s", c0 ? (unsigned)c0->width : dz ? (unsigned)dz->width : 0, c0 ? (unsigned)c0->height : dz ? (unsigned)dz->height : 0,
                      (unsigned)e->enc_nrt, c0 ? (unsigned)c0->tex_pf : 0, dz ? (unsigned)dz->tex_pf : 0, e->pso && e->pso->ps_name[0] ? "ps" : "vs");
@@ -10546,6 +10554,12 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 (!strcmp(e.pso->ps_name, "PS2D") || !strcmp(e.pso->ps_name, "PS_GUIMaterial")))
                 e.gui_rt = e.rt[0];
             exec_draw(&e, c);
+            if (g_pps_active == 2 && e.renc && e.pass_draws) {   /* madeira-doge perf-pass-split-draws: this draw gets a pass and a command buffer of its own */
+                e.pps_n = c->kind == MC_DRAW ? (UINT64)c->u.draw.vcount * (c->u.draw.icount ? c->u.draw.icount : 1)
+                                             : (UINT64)c->u.drawi.icount * (c->u.drawi.inst ? c->u.drawi.inst : 1);
+                e.pps_ind = 0;
+                exec_end(&e);
+            }
             if (g_gui_overlay && e.gui_rt && e.pso && !strcmp(e.pso->ps_name, "StretchBlt") && e.nrt == 1 && e.rt[0] &&
                 e.rt[0] != e.gui_rt && e.rt[0]->name && !strcmp(e.rt[0]->name, "Backbuffer")) {
                 exec_gui_overlay(&e);
@@ -10569,6 +10583,11 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 t.u.ind.off = (t.u.ind.args == c->u.ind.args ? c->u.ind.off : coff) + (UINT64)k * c->u.ind.stride;
                 if (tess) { e.tind_buf = e.q->device->k_ring; e.tind_off = toff + (UINT64)k * 16; }
                 if (c->kind == MC_DISPATCH_INDIRECT) exec_dispatch(&e, &t); else exec_draw(&e, &t);
+                if (g_pps_active == 2 && c->kind != MC_DISPATCH_INDIRECT && e.renc && e.pass_draws) {   /* madeira-doge perf-pass-split-draws */
+                    e.pps_n = 0; e.pps_ind = 1;
+                    exec_end(&e);
+                    continue;   /* the per-record path for every record of a sampled frame */
+                }
                 /* madeira-bcd: indirect-fast -- record 0 was encoded, the rest share its state */
                 /* madeira-doge: not for the clamped copy of a count buffer, tessellation's own argument records or mesh records, which this fork adds */
                 if (!k && t.u.ind.args == c->u.ind.args && !tess && c->kind != MC_DISPATCH_MESH_INDIRECT && mad_indirect_fast_on()) {
@@ -10945,7 +10964,11 @@ static void mad_perf_present(void) {
         if (g_pps_every < 0) g_pps_every = (int)mad_cfg_int_pe("perf-pass-split", 0);   /* every Nth frame runs one pass per command buffer for per-pass GPU times ([perf] pass-split); 0 = off */
         npres++;
         if (g_pps_active) InterlockedExchange(&g_pps_active, 0);
-        else if (g_pps_every > 0 && npres % (g_pps_every < 30 ? 30 : g_pps_every) == 0) { InterlockedExchange(&g_pps_active, 1); g_pps_frames++; }
+        else if (g_pps_every > 0 && npres % (g_pps_every < 30 ? 30 : g_pps_every) == 0) {
+            static int by_draw = -1;
+            if (by_draw < 0) by_draw = mad_cfg_int_pe("perf-pass-split-draws", 0) ? 1 : 0;   /* 1 = the sampled frames of perf-pass-split run one DRAW per command buffer, named by target and size class (indices x instances, a power of two); 0 = one pass */
+            InterlockedExchange(&g_pps_active, by_draw ? 2 : 1); g_pps_frames++;
+        }
     }
     if (!g_perf_t0) { g_perf_t0 = now.QuadPart; mad_perf_unlock(); return; }
     wall = (double)(now.QuadPart - g_perf_t0) / (double)fq.QuadPart;
