@@ -2931,7 +2931,14 @@ static void exec_end(struct mad_exec *e) {
     }
     e->f7_next_rts = 0;
     if (e->renc && g_fault_diag && e->diag_npso) mad_fault_label_render(e);   /* madeira-bcd */
-    if (e->renc && e->pass_draws) mad_cbprof_note(e->cb, e->pso && e->pso->ps_name[0] ? e->pso->ps_name : (e->pso ? e->pso->vs_name : "-"));   /* madeira-doge: gpu-cb profile */
+    if (e->renc && e->pass_draws) {   /* madeira-doge: gpu-cb profile */
+        if (g_pps_active) {   /* perf-pass-split: every shader of this game is called mainPS, so a sampled pass is named by its targets */
+            char nm[32]; const struct mad_resource *c0 = e->enc_nrt ? e->enc_rt[0] : NULL, *dz = e->enc_depth;
+            snprintf(nm, sizeof nm, "%ux%u c%u pf%u d%u %s", c0 ? (unsigned)c0->width : dz ? (unsigned)dz->width : 0, c0 ? (unsigned)c0->height : dz ? (unsigned)dz->height : 0,
+                     (unsigned)e->enc_nrt, c0 ? (unsigned)c0->tex_pf : 0, dz ? (unsigned)dz->tex_pf : 0, e->pso && e->pso->ps_name[0] ? "ps" : "vs");
+            mad_cbprof_note(e->cb, nm);
+        } else mad_cbprof_note(e->cb, e->pso && e->pso->ps_name[0] ? e->pso->ps_name : (e->pso ? e->pso->vs_name : "-"));
+    }
     pps_render = e->renc && e->pass_draws;
     if (e->renc) {
         if (g_capture_on) { cn = e->enc_nrt; memcpy(crt, e->enc_rt, sizeof crt); memcpy(crtp, e->enc_rtp, sizeof crtp); cdepth = e->enc_depth; cdp = e->enc_dp; cseq = e->renc_seq; cdraws = e->pass_draws; }
@@ -10103,7 +10110,8 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
         d3d12_log("[dispatch-dump] list#%u '%s' %s %ux%ux%u\n", g_list_seq, e->cpso->vs_name,
                   c->kind == MC_DISPATCH_INDIRECT ? "indirect" : "", c->u.dispatch.x, c->u.dispatch.y, c->u.dispatch.z);
     }
-    mad_cbprof_note(e->cb, e->cpso->vs_name);   /* madeira-doge: gpu-cb profile */
+    if (g_pps_active) { char nm[32]; snprintf(nm, sizeof nm, "cs %08x", (unsigned)e->cpso->cs_hash); mad_cbprof_note(e->cb, nm); }   /* madeira-doge perf-pass-split: by shader */
+    else mad_cbprof_note(e->cb, e->cpso->vs_name);   /* madeira-doge: gpu-cb profile */
     if (strstr(e->cpso->vs_name, "ClusterCulling")) {   /* madeira-doge: GPU time of the command buffer this lands in */
         int ind = c->kind == MC_DISPATCH_INDIRECT;
         mad_pcc_time_note(e->cb, e->cpso->vs_name, ind, ind ? 0 : c->u.dispatch.x, ind ? 0 : c->u.dispatch.y, ind ? 0 : c->u.dispatch.z);
