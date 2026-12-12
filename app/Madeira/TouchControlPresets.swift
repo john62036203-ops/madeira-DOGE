@@ -187,7 +187,7 @@ extension ControlPresetLayout {
     /// madeira-doge game layouts: God of War (2018) and Ragnarök, for thumbs.
     ///
     ///   選單 地圖                                   斯巴達之怒 (L3+R3)
-    ///   刃 矛 斧 (D-pad)                      符文輕 (LB+RB)  符文重 (LB+RT)
+    ///   刃 矛 斧 拳 (D-pad)                    符文輕 (LB+RB)  符文重 (LB+RT)
     ///                                                 同伴 (X)
     ///            瞄準 (LT, latched)     召回 (Y)  重攻擊 (RT)  鎖定 (R3)
     ///   LS       格擋 (LB)   [look]     互動 (B)  閃避 (A)     輕攻擊 (RB)
@@ -226,6 +226,7 @@ extension ControlPresetLayout {
         add("D←", "刃", nil, nil, 46, left + 30, top + 106)
         add("D↑", "矛", nil, nil, 46, left + 84, top + 106)
         add("D→", "斧", nil, nil, 46, left + 138, top + 106)
+        add("D↓", "拳", nil, nil, 46, left + 192, top + 106)
         // Right hand: light attack under the thumb, the rest around it.
         add("RB", "輕攻擊", "arrow.up.right", "attack", 92, right - 46, bottom - 49)
         add("RT", "重攻擊", "hammer.fill", "attack", 78, right - 143, bottom - 122)
