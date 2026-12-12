@@ -168,6 +168,20 @@ final class TouchPadView: UIView {
             latched = nil
         }
     }
+    /// madeira-doge game layouts: the look area covers the screen, so it leaves a
+    /// session's menu button and performance overlay, and the overlay's top bar, alone.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if action == "Look" {
+            let p = convert(point, to: nil)
+            let library = LibraryModel.shared
+            if library.current != nil {
+                if library.menuButtonRect.contains(p) || (library.performance && library.performanceRect.contains(p)) { return nil }
+            } else if p.y < 68, let w = window, abs(p.x - w.bounds.midX) < 140 {
+                return nil
+            }
+        }
+        return super.hitTest(point, with: event)
+    }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if TouchPadAction.isLatch(action) {   // madeira-doge game layouts: one tap holds, the next lets go
             if let owner = latched {

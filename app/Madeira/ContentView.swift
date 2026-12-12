@@ -4423,6 +4423,8 @@ final class TouchControlsModel: ObservableObject {
         if topBar, CGRect(x: bounds.midX - barW / 2 - 10, y: 0,
                           width: barW + 20, height: 68).contains(p) { return true }
         guard visible else { return false }
+        // madeira-doge game layouts: a look area takes the whole screen (it sits under every other control).
+        if controls.contains(where: { $0.action.padName == "Look" }) { return true }
         for c in controls {
             let r = Self.diameter(c) / 2
             let cx = CGFloat(c.nx) * bounds.width
@@ -4946,7 +4948,8 @@ struct TouchControlButton: View {
     @State private var padVector = CGSize.zero
 
     private var diameter: CGFloat { TouchControlsModel.diameter(control) }
-    private var size: CGSize { TouchControlsModel.size(control) }
+    private var isLook: Bool { control.action.padName == "Look" }   // madeira-doge game layouts: the whole screen, under the other controls
+    private var size: CGSize { isLook ? screen : TouchControlsModel.size(control) }
     private var isStick: Bool { control.action.stickKeys != nil || control.action.isPadStick }
     private var isSelected: Bool { m.editing && m.selected == control.id }
 
@@ -5005,11 +5008,9 @@ struct TouchControlButton: View {
                 .glassFace(GlassShape(capsule: true))
         case .area:
             // madeira-doge game layouts: the look area stays out of the picture's way.
-            Text("視角")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(isDown ? 0.55 : 0.22))
+            Color.clear
                 .frame(width: size.width, height: size.height)
-                .background(RoundedRectangle(cornerRadius: 16).fill(.white.opacity(isDown ? 0.07 : 0.02)))
+                .contentShape(Rectangle())
         }
     }
 
@@ -5088,10 +5089,10 @@ struct TouchControlButton: View {
         }
         .frame(width: size.width, height: size.height)
         .overlay(outline.stroke(.white.opacity(isSelected ? 0.95
-                                               : (isStick ? 0 : 0.28)),
+                                               : (isStick || isLook ? 0 : 0.28)),
                                 lineWidth: isSelected ? 2 : 1))
         // A stick must not shrink under the thumb; only round buttons do that.
-        .scaleEffect(!isStick && isDown ? 0.92 : 1.0)
+        .scaleEffect(!isStick && !isLook && isDown ? 0.92 : 1.0)
         // ml890: no press animation. Pressing the on-screen Enter key killed the
         // whole process with a SwiftUI trap on com.apple.SwiftUI.AsyncRenderer
         // (DisplayList.ViewUpdater.ViewCache.commitAsyncValues) while this
@@ -5129,8 +5130,8 @@ struct TouchControlButton: View {
             if old.isPad || new.isPad { padVector = .zero; isDown = false }
         }
         .scaleEffect(scale)
-        .position(x: at?.x ?? CGFloat(control.nx) * screen.width,
-                  y: at?.y ?? CGFloat(control.ny) * screen.height)
+        .position(x: isLook ? screen.width / 2 : (at?.x ?? CGFloat(control.nx) * screen.width),
+                  y: isLook ? screen.height / 2 : (at?.y ?? CGFloat(control.ny) * screen.height))
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in

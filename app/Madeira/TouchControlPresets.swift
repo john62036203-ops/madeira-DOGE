@@ -215,6 +215,8 @@ extension ControlPresetLayout {
             c.ny = y / H
             out.append(c)
         }
+        // The camera: the whole screen is a floating right stick. First, so every other control lies over it.
+        add("Look", nil, nil, nil, 64, W / 2, H / 2)
         // Left hand: the stick, aiming above blocking beside it, weapons and system on top.
         add("LS", nil, nil, nil, 132, left + 82, bottom - 67)
         add("LT~", "瞄準", "plus.viewfinder", "guard", 60, left + 206, bottom - 137)
@@ -236,8 +238,6 @@ extension ControlPresetLayout {
         add("LB+RB", "符文輕", "diamond", "attack", 56, right - 242, top + 106, wide: true)
         add("LB+RT", "符文重", "diamond.fill", "attack", 56, right - 130, top + 106, wide: true)
         add("L3+R3", "斯巴達之怒", "flame.fill", "special", 60, right - 155, top + 52, wide: true)
-        // The camera: a floating right stick in the free middle.
-        add("Look", nil, nil, nil, 83, W / 2 - 15, H * 0.55)
         return out
     }
 }
