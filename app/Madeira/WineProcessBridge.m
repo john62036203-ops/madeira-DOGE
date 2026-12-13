@@ -1910,15 +1910,33 @@ static void *wine_process_thread(void *arg) {
             /* madeira-doge: env.MADEIRA_FEX_2612 = 1 (off by default) runs the FEX
              * module built from upstream FEX-2612 with Madeira's iOS changes carried
              * over (tools/build-xtajit64-fex2612.sh ships it as xtajit64-fex2612.dll).
-             * ARM64EC only. MADEIRA_FEX_AVX still turns AVX on inside it. Without the
-             * switch, or in a build without the file, xtajit64.dll stays as above. */
+             * MADEIRA_FEX_AVX still turns AVX on inside it. Without the switch, or in a
+             * build without the file, xtajit64.dll stays as above.
+             * Build 850 checked use_arm64ec here, but a Steam launch starts an aarch64
+             * session (explorer.exe) and its 64-bit child loads the emulator from the
+             * cross-linked C:\windows\system32\xtajit64.dll (ntdll load_arm64ec_module),
+             * so the switch never took effect there. Now any session links it; and a
+             * session without the switch puts back a link an earlier one left pointing
+             * at the FEX-2612 module (the cross-link pass keeps names that resolve). */
             {
                 const char *fexNew = getenv("MADEIRA_FEX_2612");
-                if (use_arm64ec && fexNew && fexNew[0] == '1') {
-                    NSString *newDll = [[bundlePath stringByAppendingPathComponent:@"arm64ec-windows"]
-                                        stringByAppendingPathComponent:@"xtajit64-fex2612.dll"];
+                NSString *fexDir = [bundlePath stringByAppendingPathComponent:@"arm64ec-windows"];
+                NSArray *fexDirs = @[ sys32Dir, [prefix stringByAppendingPathComponent:@"drive_c/windows/sysx64"] ];
+                if (!(fexNew && fexNew[0] == '1')) {
+                    for (NSString *dir in fexDirs) {
+                        NSString *dst = [dir stringByAppendingPathComponent:@"xtajit64.dll"];
+                        NSString *cur = [fm destinationOfSymbolicLinkAtPath:dst error:nil];
+                        if (cur && [cur.lastPathComponent isEqualToString:@"xtajit64-fex2612.dll"]) {
+                            [fm removeItemAtPath:dst error:nil];
+                            [fm createSymbolicLinkAtPath:dst withDestinationPath:[fexDir stringByAppendingPathComponent:@"xtajit64.dll"] error:nil];
+                            dprintf(STDERR_FILENO, "[WineProc] madeira-doge MADEIRA_FEX_2612 off: %s/xtajit64.dll back to the regular FEX\n", dir.lastPathComponent.UTF8String);
+                        }
+                    }
+                }
+                if (fexNew && fexNew[0] == '1') {
+                    NSString *newDll = [fexDir stringByAppendingPathComponent:@"xtajit64-fex2612.dll"];
                     if ([fm fileExistsAtPath:newDll]) {
-                        for (NSString *dir in @[ sys32Dir, [prefix stringByAppendingPathComponent:@"drive_c/windows/sysx64"] ]) {
+                        for (NSString *dir in fexDirs) {
                             NSString *dst = [dir stringByAppendingPathComponent:@"xtajit64.dll"];
                             [fm removeItemAtPath:dst error:nil];
                             [fm createSymbolicLinkAtPath:dst withDestinationPath:newDll error:nil];
