@@ -961,6 +961,14 @@ jobs:
         continue-on-error: true
         run: bash tools/build-xtajit64.sh
 
+      # madeira-doge: a second ARM64EC FEX module from upstream FEX-2612 with Madeira's iOS
+      # changes carried over (tools/fex2612/madeira-ios-on-fex2612.patch); only a game with
+      # env.MADEIRA_FEX_2612 = 1 uses it. A failure leaves it out and changes nothing else.
+      - name: Build xtajit64-fex2612.dll (FEX-2612, opt-in)
+        if: env.MINGW_OK == '1'
+        continue-on-error: true
+        run: bash tools/build-xtajit64-fex2612.sh
+
       - name: Save FEX ARM64EC build
         if: steps.fexeccache.outputs.cache-hit != 'true' && hashFiles('FEX/build-arm64ec/Bin/libarm64ecfex.dll') != ''
         uses: actions/cache/save@v4

@@ -1907,6 +1907,29 @@ static void *wine_process_thread(void *arg) {
                 }
             }
 
+            /* madeira-doge: env.MADEIRA_FEX_2612 = 1 (off by default) runs the FEX
+             * module built from upstream FEX-2612 with Madeira's iOS changes carried
+             * over (tools/build-xtajit64-fex2612.sh ships it as xtajit64-fex2612.dll).
+             * ARM64EC only. MADEIRA_FEX_AVX still turns AVX on inside it. Without the
+             * switch, or in a build without the file, xtajit64.dll stays as above. */
+            {
+                const char *fexNew = getenv("MADEIRA_FEX_2612");
+                if (use_arm64ec && fexNew && fexNew[0] == '1') {
+                    NSString *newDll = [[bundlePath stringByAppendingPathComponent:@"arm64ec-windows"]
+                                        stringByAppendingPathComponent:@"xtajit64-fex2612.dll"];
+                    if ([fm fileExistsAtPath:newDll]) {
+                        for (NSString *dir in @[ sys32Dir, [prefix stringByAppendingPathComponent:@"drive_c/windows/sysx64"] ]) {
+                            NSString *dst = [dir stringByAppendingPathComponent:@"xtajit64.dll"];
+                            [fm removeItemAtPath:dst error:nil];
+                            [fm createSymbolicLinkAtPath:dst withDestinationPath:newDll error:nil];
+                        }
+                        dprintf(STDERR_FILENO, "[WineProc] madeira-doge MADEIRA_FEX_2612=1: xtajit64.dll -> xtajit64-fex2612.dll\n");
+                    } else {
+                        dprintf(STDERR_FILENO, "[WineProc] madeira-doge MADEIRA_FEX_2612=1 but this build has no xtajit64-fex2612.dll -- the regular FEX runs\n");
+                    }
+                }
+            }
+
             /* madeira-bcd: env.MADEIRA_DXGI_SRC = 1 (the game's own file) runs the
              * 64-bit dxgi.dll built from the dxmt submodule source
              * (tools/build-dxgi-dll.sh ships it as dxgi-src.dll): upstream's committed
