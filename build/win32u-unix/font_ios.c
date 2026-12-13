@@ -32,6 +32,16 @@ static void ios_register_builtin_replacements(void)
     static const WCHAR pingfang_tcW[]      = {'P','i','n','g','F','a','n','g',' ','T','C',0};
     static const WCHAR apple_sd_gothicW[]  = {'A','p','p','l','e',' ','S','D',' ','G','o','t','h','i','c',' ','N','e','o',0};
 
+    /* madeira-doge: a CJK font the user puts in C:\windows\Fonts (Noto Sans CJK /
+     * Source Han Sans) when the iOS system fonts above are not reachable. */
+    static const WCHAR noto_tcW[] = {'N','o','t','o',' ','S','a','n','s',' ','C','J','K',' ','T','C',0};
+    static const WCHAR noto_scW[] = {'N','o','t','o',' ','S','a','n','s',' ','C','J','K',' ','S','C',0};
+    static const WCHAR noto_jpW[] = {'N','o','t','o',' ','S','a','n','s',' ','C','J','K',' ','J','P',0};
+    static const WCHAR noto_krW[] = {'N','o','t','o',' ','S','a','n','s',' ','C','J','K',' ','K','R',0};
+    static const WCHAR noto_hkW[] = {'N','o','t','o',' ','S','a','n','s',' ','C','J','K',' ','H','K',0};
+    static const WCHAR han_tcW[] = {'S','o','u','r','c','e',' ','H','a','n',' ','S','a','n','s',' ','T','C',0};
+    static const WCHAR han_scW[] = {'S','o','u','r','c','e',' ','H','a','n',' ','S','a','n','s',' ','S','C',0};
+
     static const WCHAR arialW[]            = {'A','r','i','a','l',0};
     static const WCHAR courier_newW[]      = {'C','o','u','r','i','e','r',' ','N','e','w',0};
     static const WCHAR times_new_romanW[]  = {'T','i','m','e','s',' ','N','e','w',' ','R','o','m','a','n',0};
@@ -51,19 +61,24 @@ static void ios_register_builtin_replacements(void)
     static const WCHAR jp_meiryoW[]        = {0x30e1,0x30a4,0x30ea,0x30aa,0};
 
     static const WCHAR * const gothic_candidates[] = {
-        hiragino_kaku_w3W, hiragino_kakuW, hiragino_sansW, hiragino_sans_gbW, pingfang_scW, tahomaW, NULL
+        hiragino_kaku_w3W, hiragino_kakuW, hiragino_sansW, hiragino_sans_gbW, pingfang_scW,
+        noto_jpW, noto_tcW, noto_scW, noto_hkW, noto_krW, han_tcW, han_scW, tahomaW, NULL
     };
     static const WCHAR * const mincho_candidates[] = {
-        hiragino_min_w3W, hiragino_minW, hiragino_kaku_w3W, hiragino_kakuW, hiragino_sansW, pingfang_scW, tahomaW, NULL
+        hiragino_min_w3W, hiragino_minW, hiragino_kaku_w3W, hiragino_kakuW, hiragino_sansW, pingfang_scW,
+        noto_jpW, noto_tcW, noto_scW, han_tcW, han_scW, tahomaW, NULL
     };
     static const WCHAR * const sc_candidates[] = {
-        pingfang_scW, hiragino_sans_gbW, hiragino_kaku_w3W, hiragino_sansW, tahomaW, NULL
+        pingfang_scW, hiragino_sans_gbW, noto_scW, han_scW, hiragino_kaku_w3W, hiragino_sansW,
+        noto_tcW, noto_hkW, han_tcW, noto_jpW, tahomaW, NULL
     };
     static const WCHAR * const tc_candidates[] = {
-        pingfang_tcW, pingfang_scW, hiragino_kaku_w3W, hiragino_sansW, tahomaW, NULL
+        pingfang_tcW, noto_tcW, noto_hkW, han_tcW, pingfang_scW, noto_scW, han_scW,
+        hiragino_kaku_w3W, hiragino_sansW, noto_jpW, tahomaW, NULL
     };
     static const WCHAR * const kr_candidates[] = {
-        apple_sd_gothicW, hiragino_kaku_w3W, hiragino_sansW, pingfang_scW, tahomaW, NULL
+        apple_sd_gothicW, noto_krW, hiragino_kaku_w3W, hiragino_sansW, pingfang_scW,
+        noto_tcW, noto_scW, noto_jpW, tahomaW, NULL
     };
     static const WCHAR * const latin_candidates[] = {
         arialW, tahomaW, NULL
@@ -75,6 +90,8 @@ static void ios_register_builtin_replacements(void)
     const WCHAR *tc     = ios_first_existing_family( tc_candidates );
     const WCHAR *kr     = ios_first_existing_family( kr_candidates );
     const WCHAR *latin  = ios_first_existing_family( latin_candidates );
+    ERR( "[fonts-ios] madeira-doge: gothic=%s mincho=%s sc=%s tc=%s kr=%s latin=%s\n",
+         debugstr_w(gothic), debugstr_w(mincho), debugstr_w(sc), debugstr_w(tc), debugstr_w(kr), debugstr_w(latin) );
 
     static const WCHAR * const gothic_targets[] = {
         ms_gothicW, ms_p_gothicW, ms_ui_gothicW, meiryoW, meiryo_uiW,
