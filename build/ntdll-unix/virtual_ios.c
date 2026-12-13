@@ -19785,8 +19785,7 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
                     static size_t cut_saved;
                     cut_saved += image_size - cut;
                     if (cut_n++ < 48)
-                        dprintf(2, "[rsrc-cut] %s %p+0x%lx: pool copy 0x%lx (0x%lx of resources left in the PE view, %lu MB so far)
-",
+                        dprintf(2, "[rsrc-cut] %s %p+0x%lx: pool copy 0x%lx (0x%lx of resources left in the PE view, %lu MB so far)\n",
                                 cut_name ? cut_name : "?", image_base, (unsigned long)image_size,
                                 (unsigned long)cut, (unsigned long)(image_size - cut), (unsigned long)(cut_saved >> 20));
                     image_size = cut;
