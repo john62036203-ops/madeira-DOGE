@@ -17619,6 +17619,122 @@ static void mad_sc_key(const struct madeira_ir_convert_args *a, UINT64 key[2]) {
     key[0] = h.a; key[1] = h.b;
 }
 
+/* madeira-doge: FAST KEY (madeira.cfg shader-fast-key = 1, opt-in, default 0).
+ * mad_sc_key hashes every input a byte at a time, and the bytecode of the
+ * stage AND of the stages before it goes in: God of War Ragnarok sends about
+ * 485,000 conversion requests at each launch (273,334 graphics pipelines in
+ * build 844, 2026-12-13, "shader conversion+cache 145 s" with every request a
+ * hit). With this on, the same inputs are first hashed 8 bytes at a time into
+ * a second, unrelated 128-bit value, and a table maps that value to the cache
+ * key computed the old way the first time. The cache key itself does not
+ * change, so the shader cache and the shader pack stay valid. A cache entry
+ * read from the shader pack is also kept in the shader-ram-mb table, so a
+ * repeated request is served without a file read. */
+struct mad_fk_hash { UINT64 a, b; };
+static inline UINT64 mad_fk_rotl(UINT64 x, int r) { return (x << r) | (x >> (64 - r)); }
+static void mad_fk_feed(struct mad_fk_hash *h, const void *p, SIZE_T n) {
+    const unsigned char *c = (const unsigned char *)p; SIZE_T i = 0;
+    UINT64 a = h->a, b = h->b, w;
+    for (; i + 8 <= n; i += 8) {
+        memcpy(&w, c + i, 8);
+        a = mad_fk_rotl(a ^ (w * 0x87c37b91114253d5ull), 31) * 0x4cf5ad432745937full;
+        b = (b + w) * 0x9e3779b97f4a7c15ull; b ^= b >> 29;
+    }
+    if (i < n) {
+        w = 0; memcpy(&w, c + i, n - i);
+        a = mad_fk_rotl(a ^ (w * 0x87c37b91114253d5ull), 31) * 0x4cf5ad432745937full;
+        b = (b + w) * 0x9e3779b97f4a7c15ull; b ^= b >> 29;
+    }
+    a ^= (UINT64)n * 0xff51afd7ed558ccdull; b += (UINT64)n; b *= 0xc4ceb9fe1a85ec53ull;
+    h->a = a; h->b = b;
+}
+static void mad_fk_u64(struct mad_fk_hash *h, UINT64 v) { mad_fk_feed(h, &v, sizeof v); }
+static void mad_fk_str(struct mad_fk_hash *h, UINT64 p) {
+    const char *s = (const char *)(uintptr_t)p;
+    if (s) mad_fk_feed(h, s, strlen(s) + 1); else mad_fk_u64(h, 0);
+}
+static void mad_fk_blob(struct mad_fk_hash *h, UINT64 p, UINT64 n) {
+    if (p && n) mad_fk_feed(h, (const void *)(uintptr_t)p, (SIZE_T)n); else mad_fk_u64(h, 0);
+}
+static void mad_fk_key(const struct madeira_ir_convert_args *a, UINT64 out[2]) {   /* the same inputs as mad_sc_key */
+    struct mad_fk_hash h = { 0x6c62272e07bb0142ull, 0x62b821756295c58dull };
+    const struct madeira_ir_input_layout *lay = (const struct madeira_ir_input_layout *)(uintptr_t)a->layout;
+    mad_fk_feed(&h, g_sc_stamp, strlen(g_sc_stamp) + 1);
+    mad_fk_feed(&h, g_sc_rt, sizeof g_sc_rt);
+    mad_fk_blob(&h, a->dxil, a->dxil_len);
+    mad_fk_str(&h, a->entry_point);
+    mad_fk_blob(&h, a->params, a->num_params * sizeof(struct madeira_ir_root_param));
+    mad_fk_blob(&h, a->ranges, a->num_ranges * sizeof(struct madeira_ir_root_range));
+    mad_fk_blob(&h, a->samplers, (UINT64)a->num_samplers * sizeof(struct madeira_ir_static_sampler));
+    mad_fk_u64(&h, a->root_flags);
+    mad_fk_u64(&h, ((UINT64)a->target_os << 32) | a->gpu_family);
+    mad_fk_str(&h, a->os_version);
+    mad_fk_u64(&h, ((UINT64)a->gs_emulation << 32) | a->input_topology);
+    if (lay) {
+        UINT32 n = lay->n < 31 ? lay->n : 31;
+        mad_fk_feed(&h, &lay->n, sizeof lay->n);
+        mad_fk_feed(&h, lay->el, n * sizeof lay->el[0]);
+    } else mad_fk_u64(&h, 0);
+    mad_fk_u64(&h, ((UINT64)a->ps_valid << 32) | a->ps_sample_mask);
+    mad_fk_u64(&h, ((UINT64)a->ps_flags << 32) | a->ps_unorm_output_mask);
+    mad_fk_blob(&h, a->vs_bytecode, a->vs_bytecode_len);
+    mad_fk_u64(&h, ((UINT64)a->tess_stage << 32) | a->tess_index_format);
+    mad_fk_blob(&h, a->hs_bytecode, a->hs_bytecode_len);
+    mad_fk_blob(&h, a->ds_bytecode, a->ds_bytecode_len);
+    mad_fk_u64(&h, ((UINT64)a->gs_stage << 32) | a->gs_strip);
+    mad_fk_blob(&h, a->gs_bytecode, a->gs_bytecode_len);
+    mad_fk_u64(&h, ((UINT64)(a->out_air_ranges != 0) << 1) | (a->out_air_ranges2 != 0));
+    out[0] = h.a; out[1] = h.b;
+}
+struct mad_fk_e { UINT64 f0, f1, k0, k1; };
+/* 4 MB table, filled to 3/4 at most */
+enum { MAD_FK_SLOTS = 1 << 17 };
+static struct mad_fk_e *g_fk; static SRWLOCK g_fk_lock = SRWLOCK_INIT;
+static LONG g_fk_on = -1, g_fk_n, g_fk_hits, g_fk_misses;
+static int mad_fastkey_on(void) {
+    if (g_fk_on < 0) {
+        AcquireSRWLockExclusive(&g_fk_lock);
+        if (g_fk_on < 0) {
+            int on = mad_cfg_int_pe("shader-fast-key", 0) ? 1 : 0;   /* madeira-doge: 1 = repeated shader conversion requests skip the byte-wise key hash, and shader-pack hits are kept in memory */
+            if (on && !(g_fk = calloc(MAD_FK_SLOTS, sizeof *g_fk))) on = 0;
+            d3d12_log("[madeira-d3d12] madeira-doge shader-fast-key = %d%s\n", on,
+                      on ? ": repeated conversion requests find their cache key by a word-wise hash, and shader-pack hits are kept in memory" : "");
+            g_fk_on = on;
+        }
+        ReleaseSRWLockExclusive(&g_fk_lock);
+    }
+    return g_fk_on;
+}
+static struct mad_fk_e *mad_fk_slot(UINT64 f0, UINT64 f1) {
+    SIZE_T i, n;
+    for (i = (SIZE_T)(f0 & (MAD_FK_SLOTS - 1)), n = 0; n < MAD_FK_SLOTS; i = (i + 1) & (MAD_FK_SLOTS - 1), n++)
+        if ((!g_fk[i].f0 && !g_fk[i].f1) || (g_fk[i].f0 == f0 && g_fk[i].f1 == f1)) return &g_fk[i];
+    return NULL;
+}
+static void mad_sc_key_any(const struct madeira_ir_convert_args *a, UINT64 key[2]) {
+    UINT64 f[2]; struct mad_fk_e *e; int found = 0; LONG n;
+    if (!mad_fastkey_on()) { mad_sc_key(a, key); return; }
+    mad_fk_key(a, f);
+    if (!f[0] && !f[1]) f[1] = 1;   /* 0,0 marks an empty slot */
+    AcquireSRWLockShared(&g_fk_lock);
+    e = mad_fk_slot(f[0], f[1]);
+    if (e && e->f0 == f[0] && e->f1 == f[1]) { key[0] = e->k0; key[1] = e->k1; found = 1; }
+    ReleaseSRWLockShared(&g_fk_lock);
+    if (found) {
+        n = InterlockedIncrement(&g_fk_hits);
+        if (n == 1 || !(n % 50000))
+            d3d12_log("[madeira-d3d12] madeira-doge shader-fast-key: %ld requests found their key, %ld computed, %ld kept\n", n, g_fk_misses, g_fk_n);
+        return;
+    }
+    mad_sc_key(a, key);
+    InterlockedIncrement(&g_fk_misses);
+    AcquireSRWLockExclusive(&g_fk_lock);
+    if (g_fk_n < MAD_FK_SLOTS / 4 * 3 && (e = mad_fk_slot(f[0], f[1])) && !e->f0 && !e->f1) {
+        e->f0 = f[0]; e->f1 = f[1]; e->k0 = key[0]; e->k1 = key[1]; g_fk_n++;
+    }
+    ReleaseSRWLockExclusive(&g_fk_lock);
+}
+
 static void mad_sc_rmtree(const WCHAR *dir) {
     WCHAR pat[MAX_PATH], sub[MAX_PATH]; WIN32_FIND_DATAW fd; HANDLE f;
     _snwprintf(pat, MAX_PATH, L"%ls\\*", dir);
@@ -17904,7 +18020,10 @@ static void mad_sc_pk_add(const UINT64 key[2], const unsigned char *blob, SIZE_T
 static int mad_sc_read_file_disk(const UINT64 key[2], unsigned char **blob_out, SIZE_T *size_out);
 static int mad_sc_read_file(const UINT64 key[2], unsigned char **blob_out, SIZE_T *size_out) {
     if (mad_sc_ram_get(key, blob_out, size_out)) return 1;
-    if (mad_sc_pk_get(key, blob_out, size_out)) return 1;   /* madeira-doge: shader-pack */
+    if (mad_sc_pk_get(key, blob_out, size_out)) {          /* madeira-doge: shader-pack */
+        if (g_fk_on > 0) mad_sc_ram_put(key, *blob_out, *size_out);   /* madeira-doge: shader-fast-key */
+        return 1;
+    }
     if (!mad_sc_read_file_disk(key, blob_out, size_out)) return 0;
     mad_sc_pk_add(key, *blob_out, *size_out);               /* found the old way: next time it comes from the pack */
     mad_sc_ram_put(key, *blob_out, *size_out);
@@ -18132,7 +18251,7 @@ static void mad_ir_convert_cached(struct madeira_ir_convert_args *a) {   /* made
 static void mad_ir_convert_cached_impl(struct madeira_ir_convert_args *a) {
     UINT64 key[2]; int fresh = 0;
     if (!mad_sc_init()) { MadeiraIRConvert(a); return; }
-    mad_sc_key(a, key);
+    mad_sc_key_any(a, key);   /* madeira-doge: shader-fast-key */
     if (mad_sc_load(a, key, &fresh)) {
         if (a->out_buf && !fresh) { InterlockedIncrement(&g_sc_hit); mad_sc_stats(); }
         return;
