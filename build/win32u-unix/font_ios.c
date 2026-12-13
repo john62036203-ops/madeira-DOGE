@@ -90,7 +90,7 @@ static void ios_register_builtin_replacements(void)
     const WCHAR *tc     = ios_first_existing_family( tc_candidates );
     const WCHAR *kr     = ios_first_existing_family( kr_candidates );
     const WCHAR *latin  = ios_first_existing_family( latin_candidates );
-    ERR( "[fonts-ios] madeira-doge: gothic=%s mincho=%s sc=%s tc=%s kr=%s latin=%s\n",
+    fprintf( stderr, "[fonts-ios] madeira-doge: gothic=%s mincho=%s sc=%s tc=%s kr=%s latin=%s\n",
          debugstr_w(gothic), debugstr_w(mincho), debugstr_w(sc), debugstr_w(tc), debugstr_w(kr), debugstr_w(latin) );
 
     static const WCHAR * const gothic_targets[] = {

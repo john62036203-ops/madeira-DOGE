@@ -3619,6 +3619,12 @@ struct LibraryDetail: View {
                         Text("An x64-only EXE or DLL whose JIT pool copy cannot fit right now (the pool is too full, or the file is bigger than the whole pool) runs from its loaded file instead of failing to load with [jit-pool] EXHAUSTED (from BCD 0.1.712). Files that fit keep their copy, so nothing changes for a game that starts today. The log shows [x64-image] ... MADEIRA_X64_IMAGE_NOCOPY_FIT lines.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge: opt-in, Wine's pure-x64 builtins too (RDR2's RockstarService, 2026-12-13)
+                    Toggle("Run Wine's own x64 DLLs from their files too (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS") == "1" }, set: { setBCDKey("env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS") == "1" {
+                        Text("With env.MADEIRA_X64_IMAGE_NOCOPY or the switch above, Wine's own x64-only DLLs (the sysx64 copies of shell32, ole32 ...) also run from their loaded files instead of taking JIT pool room. Red Dead Redemption 2's Rockstar service failed to start when sysx64 SHELL32.dll found no room in the pool. Turn it off if a program crashes right after loading one of those DLLs.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge BCD 0.1.682 Direct3D 12 change: opt-in, madeira-d3d12 only
                     Toggle("Release textures after the GPU lets go (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("tex-defer") == "1" }, set: { setBCDKey("tex-defer", $0 ? "1" : "") }))
                     if bcd.value("tex-defer") == "1" {

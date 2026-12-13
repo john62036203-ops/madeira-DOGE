@@ -17626,6 +17626,23 @@ static int ios_x64_image_nocopy_enabled(void)
     return cached;
 }
 
+/* madeira-doge: env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS = 1 (with MADEIRA_X64_IMAGE_NOCOPY or _FIT; default off).
+ * Wine's own pure-x64 builtins (the sysx64 mixed-arch fallback: shell32, ole32, bcrypt ...) are x64 code the
+ * emulator runs at the PE VA like any other pure-x64 image, but the switches above leave builtins out, so each
+ * still took a pool copy. RockstarService.exe's install step loaded sysx64\SHELL32.dll (9.5 MB) after the
+ * launcher installer's VC++ runs had fragmented the pool (largest free run 3.8 MB): [jit-pool] EXHAUSTED and the
+ * service died with c0000135 (RDR2 log 2026-12-13 23:18, build 853). Hybrid and ARM64 builtins keep their copy. */
+static int ios_x64_image_nocopy_builtins_enabled(void)
+{
+    static int cached = -1;
+    if (cached < 0)
+    {
+        const char *s = getenv( "MADEIRA_X64_IMAGE_NOCOPY_BUILTINS" );
+        cached = (s && s[0] == '1' && !s[1]) ? 1 : 0;
+    }
+    return cached;
+}
+
 /* madeira-doge (BCD 0.1.712 round 707 S1 S1, and round 625 S14-b; opt-in here): env.MADEIRA_X64_IMAGE_NOCOPY_FIT = 1.
  * A pure-x64 image whose JIT-pool copy cannot fit (larger than the whole pool, or larger than any free place of
  * the pool right now) was copied anyway and the copy was refused ("[jit-pool] EXHAUSTED ... FAILING the load"):
@@ -26156,7 +26173,8 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
     if (ios_x64_image_nocopy_enabled() && !ios_map_resource_view && !ios_wow_base() &&
         nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
         nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
-        !(view->protect & VPROT_ARM64EC) && !image_info->is_hybrid && !image_info->wine_builtin)
+        !(view->protect & VPROT_ARM64EC) && !image_info->is_hybrid &&
+        (!image_info->wine_builtin || ios_x64_image_nocopy_builtins_enabled()))
     {
         static int x64_images;
         view->protect |= VPROT_X64DATA;
@@ -26171,7 +26189,8 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
     else if (ios_x64_image_nocopy_fit_enabled() && !ios_map_resource_view && !ios_wow_base() &&
              nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
              nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
-             !(view->protect & VPROT_ARM64EC) && !image_info->is_hybrid && !image_info->wine_builtin)
+             !(view->protect & VPROT_ARM64EC) && !image_info->is_hybrid &&
+        (!image_info->wine_builtin || ios_x64_image_nocopy_builtins_enabled()))
     {   /* madeira-doge MADEIRA_X64_IMAGE_NOCOPY_FIT: see ios_x64_image_copy_cannot_fit */
         static int fit_images;
         size_t room;
