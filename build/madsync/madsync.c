@@ -383,7 +383,26 @@ static uint64_t now_ns( clockid_t c )
 }
 
 /* ---- per-thread wait state ------------------------------------------------- */
-struct ms_thread { struct ms_waiter w; int waiting; };
+struct ms_thread { struct ms_waiter w; int waiting; volatile int busy; struct ms_thread *nest; };
+
+/* madeira-doge: madsync-wake-recheck (Game details toggle, default off). MHW hung
+ * with every game thread asleep in do_wait and no wakes at all. On: a sleeping
+ * wait wakes every 4 ms and re-checks its objects under the lock, so a wake that
+ * never arrived costs a few ms instead of a hang ([madsync] wake-recheck lines
+ * count the rescues), a wait that sleeps 3 s+ logs what it waits on, and a wait
+ * that starts while this thread is already inside one (a signal handler) gets
+ * its own waiter instead of overwriting the linked one. */
+static int g_recheck = -1;
+static unsigned long long g_rescued, g_nested, g_long_logged;
+static int recheck_on(void)
+{
+    if (g_recheck < 0)
+    {
+        g_recheck = madeira_cfg_bool( "madsync-wake-recheck", 0 ) ? 1 : 0;
+        dprintf( 2, "[madsync] wake-recheck %s (madeira.cfg madsync-wake-recheck = 1 enables)\n", g_recheck ? "ON (4 ms)" : "off" );
+    }
+    return g_recheck;
+}
 static pthread_key_t  g_key;
 static pthread_once_t g_key_once = PTHREAD_ONCE_INIT;
 
@@ -397,6 +416,7 @@ static void ms_thread_destroy( void *arg )
 {
     struct ms_thread *t = arg;
     sigset_t old;
+    if (t->nest) { ms_thread_destroy( t->nest ); t->nest = NULL; }
     ms_lock( &old );
     if (t->waiting)                       /* died asleep: nobody may find this waiter again */
     {
@@ -421,9 +441,35 @@ static struct ms_thread *ms_thread_get(void)
     return t;
 }
 
+static int do_wait_t( struct ms_thread *t, struct ntsync_wait_args *args, int all );
+
 static int do_wait( struct ntsync_wait_args *args, int all )
 {
-    struct ms_thread *t;
+    struct ms_thread *t, *nest = NULL;
+    int ret;
+    if (!(t = ms_thread_get())) { errno = ENOMEM; return -1; }
+    if (t->busy && recheck_on())
+    {
+        /* Re-entered from a signal handler while this thread's waiter is in use. */
+        if (!(nest = t->nest))
+        {
+            if (!(nest = calloc( 1, sizeof(*nest) ))) { errno = ENOMEM; return -1; }
+            if (semaphore_create( mach_task_self(), &nest->w.sem, SYNC_POLICY_FIFO, 0 ) != KERN_SUCCESS) { free( nest ); errno = ENOMEM; return -1; }
+            t->nest = nest;
+        }
+        if (nest->busy) { errno = EAGAIN; return -1; }   /* deeper than one level: never seen; refuse, never corrupt */
+        if (!(__sync_fetch_and_add( &g_nested, 1 ) & 0xff))
+            dprintf( 2, "[madsync] wake-recheck: %llu waits started inside another wait on the same thread\n", g_nested + 1 );
+        t = nest;
+    }
+    t->busy = 1;
+    ret = do_wait_t( t, args, all );
+    t->busy = 0;
+    return ret;
+}
+
+static int do_wait_t( struct ms_thread *t, struct ntsync_wait_args *args, int all )
+{
     struct ms_waiter *w;
     const int *fds = (const int *)(uintptr_t)args->objs;
     semaphore_t sem;
@@ -461,7 +507,6 @@ static int do_wait( struct ntsync_wait_args *args, int all )
             return -1;
         }
     }
-    if (!(t = ms_thread_get())) { errno = ENOMEM; return -1; }
     w = &t->w;
     sem = w->sem;
     memset( w, 0, sizeof(*w) );
@@ -531,9 +576,44 @@ static int do_wait( struct ntsync_wait_args *args, int all )
         }
         t->waiting = 1;
         g_blocked++;
+        {
+        const int recheck = recheck_on();
+        uint64_t slept_from = recheck ? now_ns( CLOCK_MONOTONIC ) : 0;
+        int long_logged = 0;
         while (!w->done)
         {
             kern_return_t kr;
+            if (recheck)
+            {
+                uint64_t now = now_ns( realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC ), left = 4000000ull;
+                mach_timespec_t rel;
+                if (args->timeout != ~(uint64_t)0)
+                {
+                    if (now >= args->timeout) break;
+                    if (args->timeout - now < left) left = args->timeout - now;
+                }
+                rel.tv_sec = 0; rel.tv_nsec = (clock_res_t)left;
+                ms_unlock( &old );
+                kr = semaphore_timedwait( sem, rel );
+                (void)kr;
+                woke_t = mach_absolute_time();
+                ms_lock( &old );
+                if (!w->done && waiter_try( w ))
+                {
+                    unsigned long long r = ++g_rescued;
+                    if (r <= 8 || !(r & 0x3ff))
+                        dprintf( 2, "[madsync] wake-recheck: rescued %llu waits (object ready, no wake arrived)\n", r );
+                }
+                if (!w->done && !long_logged && now_ns( CLOCK_MONOTONIC ) - slept_from > 3000000000ull && g_long_logged < 64)
+                {
+                    long_logged = 1; g_long_logged++;
+                    for (i = 0; i < n; i++)
+                        dprintf( 2, "[madsync] wake-recheck: wait %s %u/%u 3 s+: obj fd=%#x type=%d a=%u b=%u refs=%d%s\n",
+                                 w->all ? "all" : "any", i, n, (unsigned)w->fds[i], w->objs[i]->type,
+                                 w->objs[i]->a, w->objs[i]->b, w->objs[i]->refs, (w->has_alert && i == w->count) ? " (alert)" : "" );
+                }
+                continue;
+            }
             if (args->timeout == ~(uint64_t)0)
             {
                 ms_unlock( &old );                       /* asleep with NO lock held and signals deliverable */
@@ -554,6 +634,7 @@ static int do_wait( struct ntsync_wait_args *args, int all )
             }
             (void)kr;                                    /* ABORTED, TIMED_OUT, a stale post: all re-checked under the lock */
             ms_lock( &old );
+        }
         }
         if (w->done && w->wake_t && woke_t > w->wake_t) ms_lat_note( woke_t - w->wake_t );   /* ml1122 */
         if (!w->done) waiter_try( w );                   /* a last look before declaring a timeout */

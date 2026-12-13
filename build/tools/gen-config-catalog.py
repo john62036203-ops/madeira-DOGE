@@ -492,6 +492,14 @@ OVERLAY = {
                 "note": "The smallest allocation the swap tier backs (ml1257): 8 MB in classic, 1 MB in blocks and wide, 4 MB in broad unless set. MADEIRA_SWAP_MIN_KB overrides it for blocks, wide and broad."},
     "inproc-sync": { "category": "Synchronisation","title": "Madsync (in-process sync)", "default": "0",
                 "note": "1 selects madsync (Settings > Sync engine > Madsync). Unset: fastsync, the default engine; 0 without env.MADEIRA_FASTSYNC: Wine standard sync."},
+    # madeira-doge 2026-12-14: MHW hung with madsync (every game thread asleep in do_wait, no wakes).
+    "madsync-wake-recheck": {"category": "Synchronisation", "title": "Madsync: re-check sleeping waits (fixes hangs)",
+                "kind": "bool", "default": "0",
+                "note": "Default off. Only with Madsync (inproc-sync = 1). A sleeping wait wakes every 4 ms and re-checks its "
+                        "objects, so a wake that never arrived costs a few ms instead of a hang ([madsync] wake-recheck lines "
+                        "count the rescues; a wait of 3 s+ logs what it waits on). A wait started inside another one on the "
+                        "same thread gets its own waiter. Read once per game start.",
+                "sources": ["build/madsync/madsync.c"]},
     "env.MADEIRA_FASTSYNC": {"category": "Synchronisation", "title": "Fastsync (in-process sync, default)", "kind": "choice",
                 "note": "Fastsync is the default engine: with neither this nor inproc-sync set, the app exports auto. Settings > Sync engine > Fastsync removes both keys. Never runs while madsync is on. auto arms the fast wake path on heavy event traffic, 1 from the start, cells only answers polls, 0 is off.",
                 "choices": [("", "Default (auto)"), ("auto", "Auto"), ("1", "On"), ("cells", "Poll answers only"), ("0", "Off")]},
