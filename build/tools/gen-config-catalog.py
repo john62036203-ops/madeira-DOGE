@@ -435,6 +435,8 @@ OVERLAY = {
                 "note": "madeira-doge: broad coverage only. On (default): a block size whose file-backed blocks keep being freed young "
                         "stays in memory from then on. 0: every eligible block stays file-backed (less memory in use, more disk "
                         "work; FINAL FANTASY VII REMAKE kept 2 MB and 16 MB blocks in memory until it reached its limit)."},
+    "env.MADEIRA_POOL_RSRC_CUT": {"category": "Memory & JIT pool", "title": "DLL pool copies without their resources", "kind": "bool", "default": "0",
+                "note": "madeira-doge, opt-in. 1: a DLL's JIT-pool copy stops at its .rsrc section when only .reloc and discardable sections follow it; resources and the relocation table are read from the PE view. shell32.dll 9.5 MB -> 1.1 MB per copy. [rsrc-cut] lines. Unset: whole copies."},
     "env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS": {"category": "Memory & JIT pool", "title": "Wine's pure-x64 builtins without a copy too", "kind": "bool", "default": "0",
                 "note": "madeira-doge, opt-in. 1, with env.MADEIRA_X64_IMAGE_NOCOPY = 1 or env.MADEIRA_X64_IMAGE_NOCOPY_FIT = 1: Wine's own pure-x64 builtins (the sysx64 mixed-arch fallback) are treated like other pure-x64 images and run from the PE VA without a JIT-pool copy. RDR2's RockstarService.exe died (c0000135) when sysx64\\SHELL32.dll found no room. Unset: builtins keep their copy."},
     "env.MADEIRA_X64_IMAGE_NOCOPY_FIT": {"category": "Memory & JIT pool", "title": "Pure-x64 images without a copy when the JIT pool is full",

@@ -3619,6 +3619,12 @@ struct LibraryDetail: View {
                         Text("An x64-only EXE or DLL whose JIT pool copy cannot fit right now (the pool is too full, or the file is bigger than the whole pool) runs from its loaded file instead of failing to load with [jit-pool] EXHAUSTED (from BCD 0.1.712). Files that fit keep their copy, so nothing changes for a game that starts today. The log shows [x64-image] ... MADEIRA_X64_IMAGE_NOCOPY_FIT lines.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge: opt-in, DLL pool copies without their resource section (RDR2 on iOS 27, 2026-12-14)
+                    Toggle("Leave DLL resources out of the JIT pool (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_POOL_RSRC_CUT") == "1" }, set: { setBCDKey("env.MADEIRA_POOL_RSRC_CUT", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_POOL_RSRC_CUT") == "1" {
+                        Text("Each program's copy of a Windows DLL in the JIT pool stops where the DLL's resources (icons, dialogs) begin; resources are read from the DLL itself. shell32.dll takes 1.1 MB of pool instead of 9.5 MB, kernelbase.dll 1 MB instead of 3 MB. For sessions that run out of JIT memory with several programs open ([jit-pool] EXHAUSTED), such as Red Dead Redemption 2 with the Rockstar launcher and Social Club. The log shows [rsrc-cut] lines. Turn it off if a program crashes while loading a DLL.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge: opt-in, Wine's pure-x64 builtins too (RDR2's RockstarService, 2026-12-13)
                     Toggle("Run Wine's own x64 DLLs from their files too (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS") == "1" }, set: { setBCDKey("env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS", $0 ? "1" : "") }))
                     if bcd.value("env.MADEIRA_X64_IMAGE_NOCOPY_BUILTINS") == "1" {

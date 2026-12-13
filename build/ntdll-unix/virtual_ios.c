@@ -334,6 +334,8 @@ struct ios_jit_mapping {
     unsigned char  identity;        /* madeira-doge: pe_base == jit_base, an in-pool image (ios_pool_images):
                                      * every translate is the identity and the emulator gets no alias entry */
     unsigned char  is_fex;          /* upstream #461: copy of FEX's ARM64EC module (xtajit64.dll) */
+    size_t full_size;               /* madeira-doge MADEIRA_POOL_RSRC_CUT: the image's whole SizeOfImage when
+                                     * the copy (size) stops at its .rsrc section; 0 = the copy is whole */
 };
 static struct ios_jit_mapping ios_jit_mappings[IOS_JIT_MAX_MAPPINGS];
 static int ios_jit_mapping_count = 0;
@@ -4878,6 +4880,7 @@ void ios_jit_add_mapping(void *pe_base, void *jit_base, size_t size)
         ios_jit_mappings[slot].hybrid_valid = 0;
         ios_jit_mappings[slot].identity = (pe_base == jit_base);
         ios_jit_mappings[slot].is_fex = ios_image_is_fex( pe_base, size );
+        ios_jit_mappings[slot].full_size = 0;
         if (ios_jit_mappings[slot].is_fex)
             dprintf( 2, "[jit-pool] FEX module copy pe=%p jit=%p+0x%lx\n", pe_base, jit_base, (unsigned long)size );
         __sync_synchronize();
@@ -18436,6 +18439,81 @@ static int ios_hexval( char c )
 
 #include "x64fast_ios.h"   /* madeira-doge: madeira.cfg x64-fast */
 
+/* madeira-doge: env.MADEIRA_POOL_RSRC_CUT = 1 (default off; RDR2 on iOS 27, 2026-12-14).
+ * A pool copy holds the whole image, but the resource section is only read through the
+ * module handle (the PE view; see MADEIRA_POOL_TRIM level 2), and the relocation table
+ * that follows it is now read from the PE view too. When .rsrc is followed only by .reloc
+ * and discardable, non-executable sections, and no data directory but the resource and
+ * relocation ones lies at or past it, the copy stops at the 16 KB page holding the start
+ * of .rsrc: Wine's shell32.dll keeps 1.1 of its 9.5 MB, kernelbase 1.0 of 3.0, and the
+ * x18 trampolines move up behind the shorter copy. Returns image_size when nothing is cut.
+ * ntdll keeps its whole copy (its loader patches walk the whole image). */
+static int ios_pool_rsrc_cut_enabled( void )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_POOL_RSRC_CUT" );
+        on = (e && e[0] == '1' && !e[1]) ? 1 : 0;
+    }
+    return on;
+}
+
+static size_t ios_pool_rsrc_cut_size( const char *image, size_t image_size )
+{
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
+    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_SECTION_HEADER *sec;
+    const IMAGE_DATA_DIRECTORY *dirs;
+    size_t rsrc_va = 0, cut;
+    unsigned i, nsec, ndirs;
+
+    if (!ios_pool_rsrc_cut_enabled() || !image || image_size < 0x10000) return image_size;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0x40 || dos->e_lfanew > 0x1000) return image_size;
+    nt = (const IMAGE_NT_HEADERS64 *)(image + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return image_size;
+    if (!(nt->FileHeader.Characteristics & IMAGE_FILE_DLL)) return image_size;
+    nsec = nt->FileHeader.NumberOfSections;
+    sec = (const IMAGE_SECTION_HEADER *)((const char *)&nt->OptionalHeader + nt->FileHeader.SizeOfOptionalHeader);
+    if (!nsec || (const char *)(sec + nsec) > image + 0x1000) return image_size;
+    dirs = nt->OptionalHeader.DataDirectory;
+    ndirs = nt->OptionalHeader.NumberOfRvaAndSizes;
+    if (ndirs > IMAGE_NUMBEROF_DIRECTORY_ENTRIES) ndirs = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    if (ndirs <= IMAGE_DIRECTORY_ENTRY_BASERELOC) return image_size;
+    for (i = 0; i < nsec; i++)
+        if (!memcmp( sec[i].Name, ".rsrc", 6 )) { rsrc_va = sec[i].VirtualAddress; break; }
+    if (!rsrc_va || rsrc_va >= image_size) return image_size;
+    /* everything from .rsrc on: .rsrc, .reloc or discardable data, never code or writable */
+    for (i = 0; i < nsec; i++)
+    {
+        if (sec[i].VirtualAddress < rsrc_va) continue;
+        if (sec[i].Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_WRITE)) return image_size;
+        if (memcmp( sec[i].Name, ".rsrc", 6 ) && memcmp( sec[i].Name, ".reloc", 7 ) &&
+            !(sec[i].Characteristics & IMAGE_SCN_MEM_DISCARDABLE)) return image_size;
+    }
+    for (i = 0; i < ndirs; i++)
+    {
+        if (i == IMAGE_DIRECTORY_ENTRY_RESOURCE || i == IMAGE_DIRECTORY_ENTRY_BASERELOC ||
+            i == IMAGE_DIRECTORY_ENTRY_SECURITY || i == IMAGE_DIRECTORY_ENTRY_DEBUG) continue;
+        if (dirs[i].VirtualAddress && dirs[i].Size && dirs[i].VirtualAddress + dirs[i].Size > rsrc_va) return image_size;
+    }
+    /* the relocation table must be readable from the PE view for the whole copy's life */
+    if (dirs[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress &&
+        (size_t)dirs[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress + dirs[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size > image_size)
+        return image_size;
+    cut = (rsrc_va + 0x3fff) & ~(size_t)0x3fff;
+    if (cut >= image_size || image_size - cut < 0x10000) return image_size;
+    return cut;
+}
+
+/* The relocation table of mapping m: from the PE view when the copy was cut short of it. */
+static inline const char *ios_jit_reloc_table( const struct ios_jit_mapping *m, const char *copy_rw )
+{
+    if (m->full_size && (size_t)m->reloc_rva + m->reloc_size > m->size)
+        return m->unmapped ? NULL : (const char *)m->pe_base + m->reloc_rva;
+    return copy_rw + m->reloc_rva;
+}
+
 static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 {
 #ifdef WINE_IOS
@@ -19107,7 +19185,8 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
                                                    (mach_vm_address_t)&imgsz, &got) == KERN_SUCCESS &&
                             got == 4 &&
                             (imgsz == ios_jit_mappings[i].size ||
-                             ((imgsz + 0x3fffu) & ~0x3fffu) == ios_jit_mappings[i].size);
+                             ((imgsz + 0x3fffu) & ~0x3fffu) == ios_jit_mappings[i].size ||
+                             (ios_jit_mappings[i].full_size && imgsz == ios_jit_mappings[i].full_size));
                         if (!entry_ok)
                         {
                             dprintf(2, "[jit-pool] STALE containment rev=ml352: entry pe=%p+0x%lx "
@@ -19693,6 +19772,26 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
              * page sharing). Also kills the 80MB-anchor dance: worst-case
              * text→tramp distance is now ≤ image size, far under ±128MB. */
             size_t page_size = 0x4000;
+            /* madeira-doge MADEIRA_POOL_RSRC_CUT: the copy (and everything below that
+             * sizes it) stops at .rsrc; image_full keeps SizeOfImage for the mapping. */
+            size_t image_full = image_size;
+            {
+                const char *cut_name = ios_pe_module_name( image_base, image_size );
+                size_t cut = (cut_name && !strcasecmp( cut_name, "ntdll.dll" )) ? image_size
+                           : ios_pool_rsrc_cut_size( (const char *)image_base, image_size );
+                if (cut < image_size)
+                {
+                    static unsigned cut_n;
+                    static size_t cut_saved;
+                    cut_saved += image_size - cut;
+                    if (cut_n++ < 48)
+                        dprintf(2, "[rsrc-cut] %s %p+0x%lx: pool copy 0x%lx (0x%lx of resources left in the PE view, %lu MB so far)
+",
+                                cut_name ? cut_name : "?", image_base, (unsigned long)image_size,
+                                (unsigned long)cut, (unsigned long)(image_size - cut), (unsigned long)(cut_saved >> 20));
+                    image_size = cut;
+                }
+            }
             size_t image_alloc = (image_size + page_size - 1) & ~(page_size - 1);
             size_t tramp_prealloc = ios_x18_tramp_prealloc_scan(image_base, image_size);
             size_t data_delta = ios_jit_data_align_delta(image_base, image_size);
@@ -19808,6 +19907,14 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 
             /* Record mapping for the entire image */
             ios_jit_add_mapping(image_base, (char *)jit_rx_base + offset, image_size);
+            if (image_full != image_size)
+            {
+                int mi;
+                for (mi = 0; mi < ios_jit_mapping_count; mi++)
+                    if (ios_jit_mappings[mi].pe_base == image_base &&
+                        ios_jit_mappings[mi].jit_base == (char *)jit_rx_base + offset)
+                    { ios_jit_mappings[mi].full_size = image_full; break; }
+            }
 
             int image_in_low = ios_jit_low_contains( (uintptr_t)jit_rx_base + offset );
             size_t image_used = image_in_low ? ios_jit_low_reserved : offset + alloc_size;
@@ -20389,7 +20496,10 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 
                     if (reloc_rva && reloc_sz && delta)
                     {
-                        char *reloc_data = rw_image + reloc_rva;
+                        /* madeira-doge MADEIRA_POOL_RSRC_CUT: .reloc may lie past a cut copy;
+                         * the PE view holds the same, never-rewritten table */
+                        char *reloc_data = ((size_t)reloc_rva + reloc_sz > image_size)
+                                           ? (char *)image_base + reloc_rva : rw_image + reloc_rva;
                         char *block = reloc_data;
                         int fixup_count = 0;
 
@@ -35652,11 +35762,11 @@ static NTSTATUS ios_na_inner_NtProtectVirtualMemory( HANDLE process, PVOID *addr
                         !(off & 7) && size / 8 <= sizeof(ios_sync_keep) * 8)
                     {
                         const uint64_t *src = (const uint64_t *)base, *dst = (const uint64_t *)jit_rw_dest;
-                        const char *rel = (const char *)ios_jit_rw_base_global + pool_offset
-                                          + ios_jit_mappings[idx].reloc_rva;
+                        const char *rel = ios_jit_reloc_table( &ios_jit_mappings[idx],
+                                                               (const char *)ios_jit_rw_base_global + pool_offset );
                         pthread_mutex_lock( &ios_sync_keep_lock );
                         keep_locked = 1;
-                        const char *rel_end = rel + ios_jit_mappings[idx].reloc_size;
+                        const char *rel_end = rel ? rel + ios_jit_mappings[idx].reloc_size : NULL;
                         size_t nw = size / 8, k;
 
                         memset( ios_sync_keep, 0, (nw + 7) / 8 );
@@ -35676,7 +35786,7 @@ static NTSTATUS ios_na_inner_NtProtectVirtualMemory( HANDLE process, PVOID *addr
                             }
                             rel += bs;
                         }
-                        keep_ok = 1;
+                        keep_ok = rel_end != NULL;
                     }
 
                     /* Compare code before any copy overwrites .hexpthk changes.
@@ -35745,7 +35855,8 @@ static NTSTATUS ios_na_inner_NtProtectVirtualMemory( HANDLE process, PVOID *addr
                         }
                         unsigned int r_rva = ios_jit_mappings[idx].reloc_rva;
                         unsigned int r_sz  = ios_jit_mappings[idx].reloc_size;
-                        size_t img_size    = ios_jit_mappings[idx].size;
+                        size_t img_size    = ios_jit_mappings[idx].full_size ? ios_jit_mappings[idx].full_size
+                                                                             : ios_jit_mappings[idx].size;
                         size_t nslots      = size / 8;
                         unsigned int hdr_off = *(const unsigned int *)((const char *)pe_start + 0x3c);
                         int is_pe64 = hdr_off && hdr_off + 0x100 <= img_size &&
@@ -35902,8 +36013,8 @@ static NTSTATUS ios_na_inner_NtProtectVirtualMemory( HANDLE process, PVOID *addr
                         /* Region bounds as offsets within the PE image */
                         size_t rgn_off_start = off;
                         size_t rgn_off_end   = off + size;
-                        char *block = rw_image + r_rva;
-                        char *block_end = block + r_sz;
+                        char *block = (char *)ios_jit_reloc_table( &ios_jit_mappings[idx], rw_image );
+                        char *block_end = block ? block + r_sz : NULL;
                         int dir64_count = 0;
 
                         while (block < block_end)
