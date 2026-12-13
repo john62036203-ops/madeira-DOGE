@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import CoreMotion
 
 // MARK: - Pure touch state (also compiled by the host regression test)
 struct GamepadSample: Equatable, Sendable {
@@ -47,7 +48,7 @@ enum TouchPadAction {
     }
     static func supported(_ name: String) -> Bool {
         let p = parts(name)
-        return !p.isEmpty && p.allSatisfy { buttons[$0] != nil || ["LT", "RT", "LS", "RS", "Look", "LSrun"].contains($0) }
+        return !p.isEmpty && p.allSatisfy { buttons[$0] != nil || ["LT", "RT", "LS", "RS", "Look", "LSrun", "Gyro"].contains($0) }
     }
     static func vector(x: Double, y: Double) -> (Double, Double) {
         guard x.isFinite && y.isFinite else { return (0, 0) }
@@ -142,6 +143,7 @@ final class TouchPadView: UIView {
     private var changed: ((CGSize, Bool) -> Void)?
     private var previousSize = CGSize.zero
     private var latched: UUID?   // madeira-doge game layouts: the hold of a latched ("~") control
+    private var motion: CMMotionManager?   // madeira-doge game layouts: "Gyro" in a latched control aims with the phone while held
 
     init() {
         super.init(frame: .zero)
@@ -171,6 +173,49 @@ final class TouchPadView: UIView {
             GamepadInput.shared.touch(owner: owner, control: control, value: nil)
             latched = nil
         }
+        stopGyro()
+    }
+
+    // MARK: madeira-doge gyro aiming
+    /// While a latched control that names "Gyro" is held, the phone's rotation
+    /// rate is the right stick: turning the phone left or right turns the
+    /// camera, tilting it aims up or down. A rate, not an angle, because the
+    /// game's stick is a rate too; a small dead zone keeps a hand's tremor out
+    /// and the first step jumps past the game's own stick dead zone. A touch on
+    /// the look area still wins when it is the stronger of the two.
+    private func startGyro(owner: UUID) {
+        guard TouchPadAction.parts(action).contains("Gyro") else { return }
+        let m = motion ?? CMMotionManager()
+        motion = m
+        guard m.isDeviceMotionAvailable else { return }
+        m.deviceMotionUpdateInterval = 1.0 / 60.0
+        let base = TouchPadAction.sample(action)
+        let ctl = control
+        m.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let self, self.latched == owner, let r = data?.rotationRate else { return }
+            let o = self.window?.windowScene?.interfaceOrientation ?? .landscapeRight
+            // Device axes in landscape: x lies along the screen's height, y along its width.
+            var yaw = r.x, pitch = r.y
+            switch o {
+            case .landscapeLeft: break
+            case .landscapeRight: yaw = -yaw; pitch = -pitch
+            case .portraitUpsideDown: yaw = -r.y; pitch = r.x
+            default: yaw = r.y; pitch = -r.x
+            }
+            func stick(_ rate: Double) -> Double {
+                let a = abs(rate)
+                guard a > 0.04 else { return 0 }                 // rad/s: tremor
+                let v = 0.16 + 0.84 * min(1, (a - 0.04) / 2.2)  // full tilt at about 2.2 rad/s
+                return rate < 0 ? -v : v
+            }
+            var value = base
+            value.rx = GamepadSample.axis(stick(yaw))
+            value.ry = GamepadSample.axis(stick(pitch))
+            GamepadInput.shared.touch(owner: owner, control: ctl, value: value)
+        }
+    }
+    private func stopGyro() {
+        motion?.stopDeviceMotionUpdates()
     }
     /// madeira-doge game layouts: the look area covers the screen, so it leaves a
     /// session's menu button and performance overlay, and the overlay's top bar, alone.
@@ -191,11 +236,13 @@ final class TouchPadView: UIView {
             if let owner = latched {
                 GamepadInput.shared.touch(owner: owner, control: control, value: nil)
                 latched = nil
+                stopGyro()
                 changed?(.zero, false)
             } else {
                 let owner = UUID()
                 latched = owner
                 GamepadInput.shared.touch(owner: owner, control: control, value: TouchPadAction.sample(action))
+                startGyro(owner: owner)
                 changed?(.zero, true)
             }
             return

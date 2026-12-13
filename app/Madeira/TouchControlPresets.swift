@@ -189,7 +189,7 @@ extension ControlPresetLayout {
     ///   選單 地圖                                   斯巴達之怒 (L3+R3)
     ///   刃 矛 斧 拳 (D-pad)                    符文輕 (LB+RB)  符文重 (LB+RT)
     ///                                                 同伴 (X)
-    ///            瞄準 (LT, latched)     召回 (Y)  重攻擊 (RT)  鎖定 (R3)
+    ///            瞄準 (LT, latched, gyro)     召回 (Y)  重攻擊 (RT)  鎖定 (R3)
     ///   LS       格擋 (LB)   [look]     互動 (B)  閃避 (A)     輕攻擊 (RB)
     ///
     /// Every control is an XInput mapping drawn with the game's meaning. The
@@ -219,7 +219,7 @@ extension ControlPresetLayout {
         add("Look", nil, nil, nil, 64, W / 2, H / 2)
         // Left hand: the stick, aiming above blocking beside it, weapons and system on top.
         add("LSrun", nil, nil, nil, 132, left + 82, bottom - 67)   // sprints (a short L3) when pushed to the rim
-        add("LT~", "瞄準", "plus.viewfinder", "guard", 60, left + 206, bottom - 137)
+        add("LT+Gyro~", "瞄準", "plus.viewfinder", "guard", 60, left + 206, bottom - 137)
         add("LB", "格擋", "shield.fill", "guard", 70, left + 206, bottom - 60)
         add("Menu", "選單", "line.3.horizontal", nil, 46, left + 27, top + 47)
         add("View", "地圖", "map.fill", nil, 46, left + 81, top + 47)
