@@ -19805,6 +19805,10 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
             if (image_full != image_size && data_delta)
                 image_alloc = ((image_size + data_delta + page_size - 1) & ~(page_size - 1)) - data_delta;
             size_t alloc_size = image_alloc + tramp_prealloc + (data_delta ? page_size : 0);
+            /* the pool hands out whole 16 KB pages: the rsrc-cut image_alloc above need not be one
+             * (build 870: every later copy landed off a page boundary; services.exe's private
+             * ntdll could not make its .data writable and died on its first atomic store) */
+            alloc_size = (alloc_size + page_size - 1) & ~(page_size - 1);
             size_t offset;
             int trim_virgin = 0;   /* madeira-doge pool-trim (MADEIRA_POOL_TRIM): the range has never been handed out */
             /* madeira-bcd (ios_image_reload_mode): the same image again at the
