@@ -164,6 +164,21 @@ enum StikJITHelper {
 
     static func takeLayout2HoldEarly() {
         guard !scEarlyHeld, !scHoldTaken else { return }
+        // madeira-doge: JITAllocator.c's image-load constructor tries first, before
+        // any thread but the main one exists (madeira_early_sc_claim).
+        if madeira_early_sc_wanted != 0 {
+            if madeira_early_sc_hold == UInt(scLayout2Hold) {
+                scEarlyHeld = true
+                LogStore.shared.log(String(format: "[sc-cef] layout 2: [0x%lx,+4GB) held since image load (%u threads then)",
+                                           Int(scLayout2Hold), madeira_early_sc_threads), level: .success)
+                return
+            }
+            LogStore.shared.log(String(format: "[sc-cef] layout 2: [0x%lx,+4GB) was already taken at image load (kr=%u, %u threads then; "
+                                       + "first region 0x%lx+0x%lx tag %u prot %u)",
+                                       Int(scLayout2Hold), madeira_early_sc_kr, madeira_early_sc_threads,
+                                       Int(madeira_early_sc_intruder_base), Int(madeira_early_sc_intruder_size),
+                                       madeira_early_sc_intruder_tag, madeira_early_sc_intruder_prot), level: .error)
+        }
         let wanted: Bool = {
             if (MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? "").trimmingCharacters(in: .whitespaces).hasPrefix("2") { return true }
             guard let dir = GameProfile.directory,

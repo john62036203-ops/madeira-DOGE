@@ -132,5 +132,12 @@ extern unsigned long madeira_early_pool_size;
 /* madeira-doge: free the runs held above the main thread's stack (JITAllocator.c);
  * desc receives "0xBASE+NMB ..." for the log, empty when none were held. */
 void madeira_early_extra_release(char *desc, unsigned long cap);
+/* madeira-doge: Social Club layout 2's [0x7000000000, +4 GB) taken at image load
+ * (JITAllocator.c, madeira_early_sc_claim): 0x7000000000 if held, else 0. */
+extern unsigned long madeira_early_sc_hold;
+extern int madeira_early_sc_wanted;
+extern unsigned madeira_early_sc_threads, madeira_early_sc_kr;
+extern unsigned long madeira_early_sc_intruder_base, madeira_early_sc_intruder_size;
+extern unsigned madeira_early_sc_intruder_tag, madeira_early_sc_intruder_prot;
 
 #endif // JIT_ALLOCATOR_H

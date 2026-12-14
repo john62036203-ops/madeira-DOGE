@@ -991,8 +991,103 @@ void madeira_early_extra_release(char *desc, unsigned long cap)
     g_early_extra_n = 0;
 }
 
+/* madeira-doge (2026-12-14, RDR2 on iOS 27.2, iPhone17,2): Social Club layout 2
+ * (env.MADEIRA_SC_PA_POOLS = 2) needs [0x7000000000, +4 GB) free for libcef.dll's
+ * PartitionAlloc pools. On this phone a thread stack already sat at 0x7000000000
+ * when MadeiraApp.init tried ("already taken at app start (kr=3)", first region
+ * 0x7000000000+0x4000 prot 0/7), so it is taken here, at image load, when only the
+ * main thread should exist. Only when madeira.cfg or a file in
+ * Documents/GameConfigs asks for layout 2; StikJITHelper takes the hold over (and
+ * gives it back for a game without layout 2). The thread count and, on failure, the
+ * first region at 0x7000000000 are recorded for the log. */
+#include <dirent.h>
+unsigned long madeira_early_sc_hold;
+int madeira_early_sc_wanted;
+unsigned madeira_early_sc_threads, madeira_early_sc_kr;
+unsigned long madeira_early_sc_intruder_base, madeira_early_sc_intruder_size;
+unsigned madeira_early_sc_intruder_tag, madeira_early_sc_intruder_prot;
+
+static int madeira_cfg_wants_sc2(const char *path)
+{
+    static const char key[] = "env.MADEIRA_SC_PA_POOLS";
+    char line[512];
+    int yes = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    while (!yes && fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, key, sizeof(key) - 1)) continue;
+        p += sizeof(key) - 1;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p++ != '=') continue;
+        while (*p == ' ' || *p == '\t') p++;
+        yes = *p == '2';
+    }
+    fclose(f);
+    return yes;
+}
+
+static void madeira_early_sc_claim(void)
+{
+    const vm_address_t base = 0x7000000000ul;
+    const vm_size_t size = 0x100000000ul;
+    const char *home = getenv("HOME");
+    char dir[1024], path[1400];
+    vm_address_t a = base;
+    kern_return_t kr;
+    DIR *d;
+    struct dirent *e;
+    int want;
+
+    if (!home || strlen(home) > 900) return;
+    snprintf(path, sizeof(path), "%s/Documents/madeira.cfg", home);
+    want = madeira_cfg_wants_sc2(path);
+    snprintf(dir, sizeof(dir), "%s/Documents/GameConfigs", home);
+    if (!want && (d = opendir(dir))) {
+        while (!want && (e = readdir(d))) {
+            size_t n = strlen(e->d_name);
+            if (n < 5 || strcmp(e->d_name + n - 4, ".cfg")) continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            want = madeira_cfg_wants_sc2(path);
+        }
+        closedir(d);
+    }
+    if (!want) return;
+    madeira_early_sc_wanted = 1;
+    {
+        thread_act_array_t th;
+        mach_msg_type_number_t nth = 0, i;
+        if (task_threads(mach_task_self(), &th, &nth) == KERN_SUCCESS) {
+            for (i = 0; i < nth; i++) mach_port_deallocate(mach_task_self(), th[i]);
+            vm_deallocate(mach_task_self(), (vm_address_t)th, nth * sizeof(*th));
+            madeira_early_sc_threads = nth;
+        }
+    }
+    kr = vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED);
+    madeira_early_sc_kr = (unsigned)kr;
+    if (kr == KERN_SUCCESS && a == base) {
+        vm_protect(mach_task_self(), a, size, 0, VM_PROT_NONE);
+        madeira_early_sc_hold = base;
+        return;
+    }
+    if (kr == KERN_SUCCESS) vm_deallocate(mach_task_self(), a, size);
+    {
+        vm_address_t ra = base;
+        vm_size_t rs = 0;
+        natural_t depth = 0;
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &ra, &rs, &depth, (vm_region_recurse_info_t)&info, &cnt) == KERN_SUCCESS) {
+            madeira_early_sc_intruder_base = ra; madeira_early_sc_intruder_size = rs;
+            madeira_early_sc_intruder_tag = info.user_tag; madeira_early_sc_intruder_prot = (unsigned)info.protection;
+        }
+    }
+}
+
 __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
 {
+    madeira_early_sc_claim();   /* madeira-doge: first, before anything else maps */
     const vm_address_t win = 0x140000000ul;
     vm_address_t winsz = 0x8000000ul;       /* 128MB, see ml1037 */
     vm_address_t a = win;
