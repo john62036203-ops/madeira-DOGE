@@ -19154,7 +19154,11 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
             {
                 uintptr_t a = (uintptr_t)base;
                 uintptr_t mb = (uintptr_t)ios_jit_mappings[i].pe_base;
-                if (a >= mb && a < mb + ios_jit_mappings[i].size)
+                /* madeira-doge MADEIRA_POOL_RSRC_CUT: a page past a cut copy (.rsrc/.reloc made
+                 * executable with its neighbours) belongs to the same image -- never a new copy */
+                size_t span = ios_jit_mappings[i].full_size ? ios_jit_mappings[i].full_size
+                                                            : ios_jit_mappings[i].size;
+                if (a >= mb && a < mb + span)
                 {
                     /* ml352: containment alone LIES when the entry is STALE.
                      * rsaenh.dll unloaded, windows.ui.dll later mapped INSIDE
