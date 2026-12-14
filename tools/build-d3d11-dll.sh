@@ -224,6 +224,10 @@ python3 "$R/tools/patch-dxmt-depth-equal-remap.py" "$OUT/tree/src/d3d11" \
 # madeira-doge: env.MADEIRA_DEPTH_EQUAL_SKINNED = 1 keeps the remap above to skinned draws (after the remap patch).
 python3 "$R/tools/patch-dxmt-depth-equal-skinned.py" "$OUT/tree/src/d3d11" \
     || echo "::warning::tools/patch-dxmt-depth-equal-skinned.py did not apply; d3d11-src.dll is built without MADEIRA_DEPTH_EQUAL_SKINNED"
+# madeira-doge (willfaust/dxmt a4d8ab22, BCD 0.1.665): env.DXMT_CMDLIST_KEEP_BLOCK = 1, a recycled command list keeps one
+# 2 MB CPU block instead of freeing it (fewer NtFreeVirtualMemory and FEX range invalidations); opt-in.
+python3 "$R/tools/patch-dxmt-cmdlist-keep-block.py" "$OUT/tree/src/d3d11" \
+    || echo "::warning::tools/patch-dxmt-cmdlist-keep-block.py did not apply; d3d11-src.dll is built without DXMT_CMDLIST_KEEP_BLOCK"
 grep -q "madeira-bcd: context state swap" "$OUT/tree/src/d3d11/d3d11_context_impl.cpp" || fail "the swap patch left d3d11_context_impl.cpp unchanged"
 
 # DXMT's meson.build: compiler_args, the project defines, buildtype=release

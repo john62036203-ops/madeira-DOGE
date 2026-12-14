@@ -242,6 +242,12 @@ OVERLAY = {
                 "note": "madeira-doge (BCD 0.1.665, from DXMT 7327fce and 1047544). 1: a sampler's MaxAnisotropy is clamped to 1..16, "
                         "and restoring a context's state rebinds the compute stage's own UAVs instead of the output merger's. Unset or 0: "
                         "as before. Only in d3d11-src.dll (env.MADEIRA_D3D11_SRC = 1). Read once."},
+    "env.DXMT_CMDLIST_KEEP_BLOCK": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Recycled command lists keep one CPU block",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-dxmt-cmdlist-keep-block.py"],
+                "note": "madeira-doge (willfaust/dxmt a4d8ab22, BCD 0.1.665). Non-empty and not 0: a recycled D3D11 command list "
+                        "keeps one 2 MB CPU command block for its next recording instead of freeing it (no NtFreeVirtualMemory "
+                        "and FEX range invalidation per recycle). Unset or 0: every block is freed as before. Only in "
+                        "d3d11-src.dll (env.MADEIRA_D3D11_SRC = 1). Read once; logged as [cmdlist-keep]."},
     "typed-view-unlocked": {"category": "Direct3D 12", "title": "Make typed buffer views outside the view lock",
                 "kind": "bool", "default": "0", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
                 "note": "madeira-doge (BCD 0.1.659, opt-in there too). 1: a plain typed buffer view (64-byte alignment, not "
