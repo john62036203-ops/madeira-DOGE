@@ -153,12 +153,62 @@ enum StikJITHelper {
     private static let scLayout2HoldSize: vm_size_t = 0x100000000
     private static var scHoldTaken = false
 
+    /// madeira-doge (2026-12-14, RDR2 on iOS 27): layout 2's hold taken at app start.
+    /// Taken at the pool request, it lost to whatever the Steam library, cloud sync or
+    /// UI had mapped at 0x7000000000 meanwhile ("is not free (kr=3; first region
+    /// 0x7000000000+0x4000"), so SocialClubHelper.exe fell back to layout 1, whose
+    /// 16 GB metadata-region ask has no slot -> int3, 46 restarts, jetsam. Only when
+    /// some game's settings (or madeira.cfg) ask for env.MADEIRA_SC_PA_POOLS = 2; a
+    /// launch that does not use layout 2 gives it back in rwAliasHint before the pool.
+    private static var scEarlyHeld = false
+
+    static func takeLayout2HoldEarly() {
+        guard !scEarlyHeld, !scHoldTaken else { return }
+        let wanted: Bool = {
+            if (MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? "").trimmingCharacters(in: .whitespaces).hasPrefix("2") { return true }
+            guard let dir = GameProfile.directory,
+                  let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return false }
+            for n in names where n.hasSuffix(".cfg") {
+                guard let t = try? String(contentsOf: dir.appendingPathComponent(n), encoding: .utf8) else { continue }
+                for line in t.split(separator: "\n") {
+                    let l = line.trimmingCharacters(in: .whitespaces)
+                    if l.hasPrefix("#") { continue }
+                    let parts = l.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                    if parts.count == 2, parts[0] == "env.MADEIRA_SC_PA_POOLS", parts[1].hasPrefix("2") { return true }
+                }
+            }
+            return false
+        }()
+        guard wanted else { return }
+        var a = scLayout2Hold
+        let kr = vm_allocate(mach_task_self_, &a, scLayout2HoldSize, 0 /* VM_FLAGS_FIXED */)
+        if kr == KERN_SUCCESS && a == scLayout2Hold {
+            _ = vm_protect(mach_task_self_, a, scLayout2HoldSize, 0, VM_PROT_NONE)
+            scEarlyHeld = true
+            LogStore.shared.log(String(format: "[sc-cef] layout 2: [0x%lx,+4GB) held at app start", Int(scLayout2Hold)))
+        } else {
+            if kr == KERN_SUCCESS { vm_deallocate(mach_task_self_, a, scLayout2HoldSize) }
+            LogStore.shared.log(String(format: "[sc-cef] layout 2: [0x%lx,+4GB) already taken at app start (kr=%d)", Int(scLayout2Hold), kr),
+                                level: .error)
+        }
+    }
+
     /// The RW alias hint: 0x7900000000 with the hold taken for layout 2, else the
     /// usual 0x7000000000.
     private static func rwAliasHint() -> vm_address_t {
         if scHoldTaken { return scLayout2Alias }
         let v = (MadeiraConfig.gameValue("env.MADEIRA_SC_PA_POOLS") ?? MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if scEarlyHeld {
+            scEarlyHeld = false
+            if v.hasPrefix("2") {
+                scHoldTaken = true
+                LogStore.shared.log(String(format: "[sc-cef] layout 2: [0x%lx,+4GB) held since app start; RW alias hint 0x%lx",
+                                           Int(scLayout2Hold), Int(scLayout2Alias)))
+                return scLayout2Alias
+            }
+            vm_deallocate(mach_task_self_, scLayout2Hold, scLayout2HoldSize)
+        }
         guard v.hasPrefix("2") else { return 0x7000000000 }
         var a = scLayout2Hold
         let kr = vm_allocate(mach_task_self_, &a, scLayout2HoldSize, 0 /* VM_FLAGS_FIXED */)

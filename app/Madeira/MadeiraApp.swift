@@ -21,6 +21,8 @@ struct MadeiraApp: App {
         // ProfileUnification never had. Steam Cloud put the saves under users\mythic while the
         // game read users\mobile. Once per prefix, before Wine starts (SteamCloud.swift).
         ProfileUnification.run()
+        // madeira-doge: Social Club layout 2's address hold, before anything can land there.
+        StikJITHelper.takeLayout2HoldEarly()
     }
 
     var body: some Scene {
