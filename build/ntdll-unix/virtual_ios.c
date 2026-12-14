@@ -19798,6 +19798,12 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
             size_t image_alloc = (image_size + page_size - 1) & ~(page_size - 1);
             size_t tramp_prealloc = ios_x18_tramp_prealloc_scan(image_base, image_size);
             size_t data_delta = ios_jit_data_align_delta(image_base, image_size);
+            /* madeira-doge MADEIRA_POOL_RSRC_CUT: a cut copy can end on writable data
+             * (.tls/.data); with a data_delta shift the x18 trampolines behind it would
+             * share that 16 KB page and lose X (dxgi.dll: exec fault in its tramps, Steam
+             * hung, build 869). Start them on a page of their own. */
+            if (image_full != image_size && data_delta)
+                image_alloc = ((image_size + data_delta + page_size - 1) & ~(page_size - 1)) - data_delta;
             size_t alloc_size = image_alloc + tramp_prealloc + (data_delta ? page_size : 0);
             size_t offset;
             int trim_virgin = 0;   /* madeira-doge pool-trim (MADEIRA_POOL_TRIM): the range has never been handed out */
