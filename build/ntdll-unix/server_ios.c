@@ -939,6 +939,8 @@ static int ios_ts_sym(uint64_t a, char *out, size_t cap)
     return 1;
 }
 
+static int ios_ts_hitch;   /* madeira-doge hitch trace (MADEIRA_HITCH_TRACE): waiting Wine threads also print their native callers */
+
 static void ios_thread_sampler_pass(int burst)
 {
     extern uint64_t ios_native_rip_from_hostpc( uint64_t, uint64_t, const char ** );
@@ -952,6 +954,7 @@ static void ios_thread_sampler_pass(int burst)
         char tname[40] = ""; pthread_t pt; int running, is_game;
         uint64_t pc, lr, sp, x28, x17, x18, x23, bb = 0, rip = 0, cr[16], stk[64], nstk[64];
         int have_bb, have_cr, have_stk, have_nstk;
+        uint64_t hbt[8], hfp, hx0, hx1; int hn = 0;
         const char *why = "";
         if (tlist[k] == self_port) continue;
         if (thread_info(tlist[k], THREAD_BASIC_INFO, (thread_info_t)&bi, &bic) != KERN_SUCCESS) continue;
@@ -970,6 +973,19 @@ static void ios_thread_sampler_pass(int burst)
         have_cr  = ios_ts_read(x17, cr, sizeof(cr));
         have_stk = !(x23 & 7) && ios_ts_read(x23, stk, sizeof(stk));
         have_nstk = !(sp & 7) && ios_ts_read(sp, nstk, sizeof(nstk));
+        hfp = st.__fp; hx0 = st.__x[0]; hx1 = st.__x[1];
+        if (ios_ts_hitch && !running && x18)
+        {
+            uint64_t fr[2];
+            while (hn < 8 && hfp > 0x10000 && !(hfp & 7) && ios_ts_read(hfp, fr, sizeof(fr)))
+            {
+                uint64_t ret = fr[1] & 0x0000007fffffffffull;   /* without the PAC bits */
+                if (ret <= 0x4000) break;
+                hbt[hn++] = ret;
+                if (fr[0] <= hfp) break;
+                hfp = fr[0];
+            }
+        }
         thread_resume(tlist[k]);
         if (have_bb) rip = ios_native_rip_from_hostpc(bb, pc, &why);
         {
@@ -1005,6 +1021,17 @@ static void ios_thread_sampler_pass(int burst)
                     n += snprintf(line + n, sizeof(line) - n, " %s+0x%llx", mn, (unsigned long long)rva); shown++;
                 }
                 n += snprintf(line + n, sizeof(line) - n, " ]");
+                if (hn && n < (int)sizeof(line) - 160)
+                {
+                    int h;
+                    n += snprintf(line + n, sizeof(line) - n, " x0=0x%llx x1=0x%llx callers=[", (unsigned long long)hx0, (unsigned long long)hx1);
+                    for (h = 0; h < hn && n < (int)sizeof(line) - 140; h++)
+                    {
+                        ios_ts_sym(hbt[h], s1, sizeof(s1));
+                        n += snprintf(line + n, sizeof(line) - n, " %s", s1);
+                    }
+                    n += snprintf(line + n, sizeof(line) - n, " ]");
+                }
             }
             wine_log_write("%s", line);
             printed++;
@@ -3050,6 +3077,29 @@ static void ios_thread_sampler_main(void)
                 {
                     if (last != stall_of) { stall_of = last; stall_shots = 0; }
                     ms = (mach_absolute_time() - last) * stb.numer / stb.denom / 1000000;
+                    {   /* madeira-doge hitch trace: env.MADEIRA_HITCH_TRACE = 1 (off by default; a value of 100 or more
+                         * is the threshold in ms, anything else 200) takes one thread pass when a presenting game has
+                         * shown no frame for that long, with the native callers of each waiting Wine thread, so a
+                         * 0.2-0.8 s hitch names what the game waited on. One pass per gap, at most one every 2 s and
+                         * 600 in a session. The 0.8 s and 3 s passes below carry the callers too while it is on. */
+                        static int hitch_ms = -1; static uint64_t hitch_of, hitch_at; static unsigned hitch_n;
+                        uint64_t now_ms = mach_absolute_time() * stb.numer / stb.denom / 1000000;
+                        if (hitch_ms < 0)
+                        {
+                            const char *h = getenv( "MADEIRA_HITCH_TRACE" ); int v = h ? atoi( h ) : 0;
+                            hitch_ms = v <= 0 ? 0 : v < 100 ? 200 : v;
+                            if (hitch_ms) wine_log_write( "[hitch] madeira-doge MADEIRA_HITCH_TRACE on: a thread pass with native callers after %d ms without a frame", hitch_ms );
+                        }
+                        ios_ts_hitch = hitch_ms != 0;
+                        if (hitch_ms && stall_shots == 0 && ms >= (uint64_t)hitch_ms && ms < 800 && hitch_of != last
+                            && now_ms - hitch_at >= 2000 && hitch_n < 600)
+                        {
+                            hitch_of = last; hitch_at = now_ms; hitch_n++;
+                            wine_log_write( "[hitch] no frame for %llu ms: thread pass #%u", (unsigned long long)ms, hitch_n );
+                            ios_thread_sampler_pass( 0 );
+                            wine_log_write( "[hitch] pass #%u done", hitch_n );
+                        }
+                    }
                     if ((stall_shots == 0 && ms >= 800) || (stall_shots == 1 && ms >= 3000))
                     {
                         stall_shots++;
