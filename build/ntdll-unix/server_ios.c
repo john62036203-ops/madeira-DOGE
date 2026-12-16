@@ -946,9 +946,27 @@ static void ios_thread_sampler_pass(int burst)
     extern uint64_t ios_native_rip_from_hostpc( uint64_t, uint64_t, const char ** );
     mach_port_t self_port = pthread_mach_thread_np(pthread_self());
     thread_act_array_t tlist; mach_msg_type_number_t tcount; unsigned k, printed = 0;
+    uint64_t hitch_peb = 0;
     if (task_threads(mach_task_self(), &tlist, &tcount) != KERN_SUCCESS) return;
     ios_ts_nmaps = 0;                                   /* fresh maps every pass */
-    for (k = 0; k < tcount && printed < 64; k++) {
+    /* madeira-doge hitch trace: 64 lines ran out on Dock's and Steam's idle threads before the game's own were
+     * reached (build 902's log). While the trace is on, a pass covers the process that owns the most Wine
+     * threads -- the game -- plus any running thread without a TEB, up to 400 lines. */
+    if (ios_ts_hitch)
+    {
+        uint64_t pebs[16]; unsigned cnts[16], np = 0, i, best = 0;
+        for (k = 0; k < tcount; k++)
+        {
+            pthread_t p = pthread_from_mach_thread_np(tlist[k]);
+            uint64_t tb = p ? ios_ts_teb(p) : 0, pb = 0;
+            if (!tb || !ios_ts_read(tb + 0x60, &pb, 8) || !pb) continue;   /* TEB.Peb */
+            for (i = 0; i < np && pebs[i] != pb; i++) ;
+            if (i == np) { if (np == 16) continue; pebs[np] = pb; cnts[np++] = 0; }
+            cnts[i]++;
+        }
+        for (i = 0; i < np; i++) if (cnts[i] > best) { best = cnts[i]; hitch_peb = pebs[i]; }
+    }
+    for (k = 0; k < tcount && printed < (hitch_peb ? 400u : 64u); k++) {
         thread_basic_info_data_t bi; mach_msg_type_number_t bic = THREAD_BASIC_INFO_COUNT;
         arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
         char tname[40] = ""; pthread_t pt; int running, is_game;
@@ -963,6 +981,11 @@ static void ios_thread_sampler_pass(int burst)
         running = bi.run_state == TH_STATE_RUNNING;
         is_game = !strcmp(tname, "GameThread") || !strncmp(tname, "RenderThread", 12) || !strncmp(tname, "RHIThread", 9);
         if (burst && !running && !is_game) continue;    /* idle waiters: once per burst */
+        if (hitch_peb)
+        {
+            uint64_t tb = pt ? ios_ts_teb(pt) : 0, pb = 0;
+            if (tb ? (!ios_ts_read(tb + 0x60, &pb, 8) || pb != hitch_peb) : !running) continue;
+        }
         if (thread_suspend(tlist[k]) != KERN_SUCCESS) continue;
         if (thread_get_state(tlist[k], ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) != KERN_SUCCESS) { thread_resume(tlist[k]); continue; }
         pc = arm_thread_state64_get_pc(st); lr = arm_thread_state64_get_lr(st); sp = arm_thread_state64_get_sp(st);
