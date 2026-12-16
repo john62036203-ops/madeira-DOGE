@@ -112,8 +112,15 @@ static const struct module_table *get_module_table( const NPI_MODULEID *id, UINT
  * semantics: every row and the count, or STATUS_BUFFER_OVERFLOW with the
  * count untouched when the caller's buffer is too small. Eight tables of at
  * most 1 MB each; a failed read is never kept. Row and field reads (unix
- * calls 1 and 2) always go to the provider. */
-#define IOS_NSI_CACHE_SLOTS 8
+ * calls 1 and 2) always go to the provider.
+ * madeira-doge (willfaust/Madeira PR #676, Guillaume Demay): Wine's
+ * NsiAllocateAndGetTable asks twice per table (the count, then the rows), so
+ * one GetAdaptersAddresses poll of five tables needs ten entries and evicts
+ * its own results from eight. env.MADEIRA_NSI_CACHE_SLOTS = 9..32 uses that
+ * many entries (upstream: 32); unset, eight as before. */
+#define IOS_NSI_CACHE_SLOTS_DEFAULT 8
+#define IOS_NSI_CACHE_SLOTS_MAX 32
+#define IOS_NSI_CACHE_SLOTS ios_nsi_cache_slots()
 #define IOS_NSI_CACHE_MAX_BYTES (1u << 20)
 
 struct ios_nsi_cache_slot
@@ -127,7 +134,24 @@ struct ios_nsi_cache_slot
 };
 
 static pthread_mutex_t ios_nsi_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct ios_nsi_cache_slot ios_nsi_cache[IOS_NSI_CACHE_SLOTS];
+static struct ios_nsi_cache_slot ios_nsi_cache[IOS_NSI_CACHE_SLOTS_MAX];
+
+static unsigned int ios_nsi_cache_slots( void )
+{
+    static int value = -1;
+
+    if (value < 0)
+    {
+        const char *e = getenv( "MADEIRA_NSI_CACHE_SLOTS" );
+        int n = e && *e ? atoi( e ) : IOS_NSI_CACHE_SLOTS_DEFAULT;
+        if (n < IOS_NSI_CACHE_SLOTS_DEFAULT) n = IOS_NSI_CACHE_SLOTS_DEFAULT;
+        if (n > IOS_NSI_CACHE_SLOTS_MAX) n = IOS_NSI_CACHE_SLOTS_MAX;
+        if (n != IOS_NSI_CACHE_SLOTS_DEFAULT)
+            fprintf( stderr, "[nsi-cache] madeira-doge MADEIRA_NSI_CACHE_SLOTS: %d entries (8 by default)\n", n );
+        __atomic_store_n( &value, n, __ATOMIC_RELAXED );
+    }
+    return value;
+}
 
 static unsigned long long ios_nsi_now_ms( void )
 {

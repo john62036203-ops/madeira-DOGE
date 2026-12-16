@@ -3477,6 +3477,30 @@ struct LibraryDetail: View {
                         Text("The 64-bit emulator uses CSSC (bit counting, min/max) and FRINTTS (float-to-integer rounding) instructions when this device reports them, so those x86 operations take fewer instructions (from BCD pull request #95, not yet merged there). RPRES is used only together with AFP. May lower CPU load slightly in 64-bit games; a device without them is unchanged. The log shows an [apple-features] line with what was found. Turn it off if the game crashes or behaves differently.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    // madeira-doge BCD 0.1.1014 (thebcd69/bcd-games#112): opt-in (tools/patch-fex-ios-flush-selfshared.py)
+                    Toggle("Skip a code-cache flush that would wait on its own lock (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_FLUSH_SELFSHARED") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_FLUSH_SELFSHARED", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_FEX_FLUSH_SELFSHARED") == "1" {
+                        Text("While the 64-bit emulator compiles a block it holds its code lock, and it flushes its own freshly written code. After a burst of guest exceptions that flush could call back into the emulator, which then waited for the same lock on the same thread forever: the game freezes for good (from BCD 0.1.1014, found in Football Manager 27). With this on the callback returns instead, and the log shows [flush-selfshared] lines when it happened. Only helps a game that freezes permanently after many exceptions. Turn it off if the game crashes or behaves differently.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge upstream PR #673 (Guillaume Demay): opt-in (build/wineserver/fd_ios.c)
+                    Toggle("Wine server: check one summary word for waiting requests (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_BELL_L1", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" {
+                        Text("Every pass of the Wine server's loop walked 256 words to find the threads that rang its request doorbell. With this on it reads one summary word first and only the groups that word names (from upstream pull request #673, not yet merged there). Saves a little server CPU time on every request; the requests are served the same way. Turn it off if the game hangs or stutters more.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge upstream PR #676 (Guillaume Demay): opt-in (build/ntdll-unix/nsi_network_ios.c)
+                    Toggle("Keep 32 network table results instead of 8", isOn: Binding(get: { bcd.value("env.MADEIRA_NSI_CACHE_SLOTS") == "32" }, set: { setBCDKey("env.MADEIRA_NSI_CACHE_SLOTS", $0 ? "32" : "") }))
+                    if bcd.value("env.MADEIRA_NSI_CACHE_SLOTS") == "32" {
+                        Text("A program that polls the network adapters (GetAdaptersAddresses) asks for five tables twice each, ten results, and the short-lived copy Madeira keeps held only eight, so every poll rebuilt some tables from iOS again (from upstream pull request #676, not yet merged there). With this on 32 results are kept. Lowers CPU load only in games or launchers that poll the network many times a second; nothing else changes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    // madeira-doge upstream PR #675 (Guillaume Demay): opt-in (build/win32u-unix/message_ios.c)
+                    Toggle("Look up the desktop debug setting once, not on every window message", isOn: Binding(get: { bcd.value("env.MADEIRA_WINPROC_PROBE_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_WINPROC_PROBE_CACHE", $0 ? "1" : "") }))
+                    if bcd.value("env.MADEIRA_WINPROC_PROBE_CACHE") == "1" {
+                        Text("Each window message searched the whole environment for MADEIRA_DESKTOP, a debug setting. With this on each program looks once and remembers the answer (from upstream pull request #675, not yet merged there). A very small CPU saving in games that send many window messages; nothing else changes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     // madeira-doge BCD 0.1.1005 change: opt-in (build/ntdll-unix/virtual_ios.c)
                     Toggle("Read image headers safely when checking code pages (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" }, set: { setBCDKey("env.MADEIRA_IMG_EXEC_SAFE_READ", $0 ? "1" : "") }))
                     if bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" {

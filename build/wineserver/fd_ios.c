@@ -75,15 +75,26 @@ void ios_wineserver_wake(void)
  * lost: a bit set after the loop took the words is seen on the next pass,
  * which the wake guarantees, and a request still partly unread is rung again
  * by the loop. MADEIRA_SRV_DOORBELL=0 restores the read() of every client fd
- * on every pass. Wine thread ids are multiples of 4: 65536 / 4 bits. */
+ * on every pass. Wine thread ids are multiples of 4: 65536 / 4 bits.
+ * madeira-doge (willfaust/Madeira PR #673, Guillaume Demay): ios_srv_bell_l1 has one
+ * bit per group of four words, set after the word's bit. With
+ * env.MADEIRA_SRV_BELL_L1 = 1 a pass looks at that one word first and reads only
+ * the groups it names; without it every pass walks all 256 words, as before
+ * (the summary bits are then set and never read). */
 #define IOS_SRV_BELL_WORDS 256
+_Static_assert( IOS_SRV_BELL_WORDS == 256, "ios_srv_bell_l1 covers 256 words (64 groups of 4)" );
 static volatile unsigned long long ios_srv_bell[IOS_SRV_BELL_WORDS];
+static volatile unsigned long long ios_srv_bell_l1;
 static volatile int ios_srv_bell_full;
 void ios_wineserver_ring( unsigned int tid )
 {
     unsigned int bit = tid >> 2;
     if (tid && !(tid & 3) && bit < IOS_SRV_BELL_WORDS * 64)
-        __atomic_fetch_or( &ios_srv_bell[bit >> 6], 1ull << (bit & 63), __ATOMIC_SEQ_CST );
+    {
+        unsigned int w = bit >> 6;
+        __atomic_fetch_or( &ios_srv_bell[w], 1ull << (bit & 63), __ATOMIC_SEQ_CST );
+        __atomic_fetch_or( &ios_srv_bell_l1, 1ull << (w >> 2), __ATOMIC_SEQ_CST );
+    }
     else
         __atomic_store_n( &ios_srv_bell_full, 1, __ATOMIC_SEQ_CST );
     ios_wineserver_wake();
@@ -1448,7 +1459,45 @@ static unsigned long long ios_bell_threads, ios_bell_again;
 static void ios_doorbell_service(void)
 {
     extern int ios_doorbell_poll_thread( unsigned int tid );
+    extern volatile int g_madeira_srv_bell_l1;   /* WineProcessBridge.m: env.MADEIRA_SRV_BELL_L1 = 1 (madeira-doge) */
     unsigned int w;
+
+    /* madeira-doge (willfaust/Madeira PR #673): env.MADEIRA_SRV_BELL_L1 = 1 reads the
+     * summary word and only the groups of four words it names. A bit rung after
+     * the summary was taken is set again by its ring, so it is seen on the next
+     * pass, which that ring's wake guarantees. */
+    if (__atomic_load_n( &g_madeira_srv_bell_l1, __ATOMIC_RELAXED ) == 1)
+    {
+        unsigned long long l1;
+
+        if (!__atomic_load_n( &ios_srv_bell_l1, __ATOMIC_SEQ_CST )) return;
+        l1 = __atomic_exchange_n( &ios_srv_bell_l1, 0ull, __ATOMIC_SEQ_CST );
+        while (l1)
+        {
+            unsigned int g = __builtin_ctzll( l1 ), end = (g << 2) + 4;
+            l1 &= l1 - 1;
+            for (w = g << 2; w < end; w++)
+            {
+                unsigned long long bits;
+                if (!__atomic_load_n( &ios_srv_bell[w], __ATOMIC_ACQUIRE )) continue;
+                bits = __atomic_exchange_n( &ios_srv_bell[w], 0ull, __ATOMIC_SEQ_CST );
+                while (bits)
+                {
+                    unsigned int b = __builtin_ctzll( bits );
+                    unsigned int tid = ((w << 6) | b) << 2;
+                    bits &= bits - 1;
+                    ios_bell_threads++;
+                    if (ios_doorbell_poll_thread( tid ))
+                    {
+                        ios_bell_again++;
+                        __atomic_fetch_or( &ios_srv_bell[w], 1ull << b, __ATOMIC_SEQ_CST );
+                        __atomic_fetch_or( &ios_srv_bell_l1, 1ull << g, __ATOMIC_SEQ_CST );
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     for (w = 0; w < IOS_SRV_BELL_WORDS; w++)
     {

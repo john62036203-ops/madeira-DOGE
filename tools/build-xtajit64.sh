@@ -240,6 +240,11 @@ python3 "$R/tools/patch-fex-ios-section-skip.py" "$R/FEX" || echo "::warning::th
 #    patch that does not apply writes nothing, and a build error puts the saved file back.
 cp "$R/FEX/$CPUF" "$B.CPUFeatures.cpp.pre-apple"
 python3 "$R/tools/patch-fex-ios-apple-features.py" "$R/FEX" || { echo "::warning::the Apple host-feature opt-in was not applied (FEX anchor changed); xtajit64.dll is built without it"; cp "$B.CPUFeatures.cpp.pre-apple" "$R/FEX/$CPUF"; }
+#  - madeira-doge BCD 0.1.1014 (thebcd69/bcd-games#112): patch-fex-ios-flush-selfshared.py, MADEIRA_FEX_FLUSH_SELFSHARED=1 makes the
+#    flush and dirty callbacks return when this thread already holds CodeInvalidationMutex shared (a flush of FEX's own JIT buffer
+#    from CompileCode after a nested guest fault would otherwise wait on itself forever). A patch that does not apply writes
+#    nothing; a build error puts back the Module.cpp saved before the BCD 0.1.653 opt-in (without this opt-in too).
+python3 "$R/tools/patch-fex-ios-flush-selfshared.py" "$R/FEX" || echo "::warning::the flush self-shared opt-in was not applied (FEX anchor changed); xtajit64.dll is built without it"
 #  - madeira-doge translation-cost opt-ins (2026-11-22), each off unless its switch is 1 when the program starts:
 #    patch-fex-ios-callret-elide.py (BCD 0.1.573): MADEIRA_FEX_CALLRET_ELIDE=1, no call-ret shadow stack upkeep at CALL/RET.
 #    patch-fex-ios-ec-callret-pop.py (Playport fex 0060): MADEIRA_FEX_EC_CALLRET_POP=1, EnterEC pops an indirect CALL's entry.
@@ -275,7 +280,7 @@ build() {
         # madeira-doge: without callret-lean too (JIT.cpp / JITClass.h as they were before it, every earlier patch kept)
         [ -f "$B.JIT.cpp.pre-lean" ] && cp "$B.JIT.cpp.pre-lean" "$R/FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp"
         [ -f "$B.JITClass.h.pre-lean" ] && cp "$B.JITClass.h.pre-lean" "$R/FEX/FEXCore/Source/Interface/Core/JIT/JITClass.h"
-        [ -f "$B.Module.cpp.pre-bcd653" ] && cp "$B.Module.cpp.pre-bcd653" "$R/FEX/Source/Windows/ARM64EC/Module.cpp"   # madeira-doge: without the BCD 0.1.653 opt-in too
+        [ -f "$B.Module.cpp.pre-bcd653" ] && cp "$B.Module.cpp.pre-bcd653" "$R/FEX/Source/Windows/ARM64EC/Module.cpp"   # madeira-doge: without the BCD 0.1.653 and flush self-shared opt-ins too
         [ -f "$B.InvalidationTracker.cpp.pre-recheck" ] && cp "$B.InvalidationTracker.cpp.pre-recheck" "$R/FEX/Source/Windows/Common/InvalidationTracker.cpp"   # madeira-doge: without the exec recheck opt-in too
         [ -f "$B.CPUFeatures.cpp.pre-apple" ] && cp "$B.CPUFeatures.cpp.pre-apple" "$R/FEX/$CPUF"   # madeira-doge: without the Apple host-feature opt-in too
         cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.build.log" 2>&1 \

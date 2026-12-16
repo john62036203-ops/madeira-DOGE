@@ -366,6 +366,34 @@ OVERLAY = {
                         "boundary faults on Apple's processors and was done by the exception thread ([mach_exc] UNALIGNED-LSE, "
                         "25-30 microseconds each); with this the 64-bit emulator tests the operand first and does such an operation "
                         "inline under a lock, with the same result. Unset or 0: the trap, as before. Read when each program starts."},
+    # madeira-doge: these two were added to the generated file by hand (ddb4dc8, 8bfb842); kept here so a regeneration keeps them.
+    "env.MADEIRA_HITCH_TRACE": {"category": "Debugging / logs", "title": "Log what the game waits on during short hitches",
+                "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/server_ios.c"],
+                "note": "madeira-doge: off by default. When a game that is presenting frames shows none for 200 ms, the log gets one pass over the threads with the native callers of each waiting Wine thread ([hitch] lines), at most one every 2 s and 600 in a session. A value of 100 or more is the threshold in ms. Diagnostic only: it changes nothing about how the game runs."},
+    "env.MADEIRA_SWAP_HOLE_DEFER": {"category": "Memory & JIT pool", "title": "Punch decommitted swap ranges off the memory lock (experimental)",
+                "kind": "bool", "default": "0", "sources": ["build/ntdll-unix/virtual_ios.c"],
+                "note": "madeira-doge: off by default. A decommit inside a swap-backed reservation punches its file range under the virtual memory lock, which held every allocating thread for up to 14 s in God of War Ragnarok. With this on the range is made inaccessible, a host thread punches it, and a commit, release or access of the range waits for that hole only. Untested: turn it off if a game crashes or shows corrupt data."},
+    "env.MADEIRA_FEX_FLUSH_SELFSHARED": {"category": "x86 emulation (FEX)", "title": "Skip a code-cache flush that would wait on its own lock",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-fex-ios-flush-selfshared.py"],
+                "note": "madeira-doge (BCD 0.1.1014, thebcd69/bcd-games#112; always on there). 1 (exactly): the 64-bit emulator's "
+                        "flush and dirty callbacks return when the calling thread already holds CodeInvalidationMutex shared or is in "
+                        "a nested compile; a flush of FEX's own JIT buffer after a nested guest fault otherwise waits on itself "
+                        "forever (a permanent freeze). Logged as [flush-selfshared]. Anything else: as before. Read when each program starts."},
+    "env.MADEIRA_SRV_BELL_L1": {"category": "Wine server", "title": "Request doorbell: read a one-word summary first",
+                "kind": "bool", "default": "0", "sources": ["build/wineserver/fd_ios.c", "app/Madeira/WineProcessBridge.m"],
+                "note": "madeira-doge (willfaust/Madeira pull request #673; always on there). 1: a pass of the server loop reads one "
+                        "summary word and only the groups of doorbell words it names, instead of all 256 words. Needs the request "
+                        "doorbell (on unless MADEIRA_SRV_DOORBELL=0). Unset or 0: every word is walked, as before. Set per launch."},
+    "env.MADEIRA_NSI_CACHE_SLOTS": {"category": "Wine core (ntdll)", "title": "Network table results kept for MADEIRA_NSI_CACHE_MS",
+                "kind": "int", "default": "8", "sources": ["build/ntdll-unix/nsi_network_ios.c"],
+                "note": "madeira-doge (willfaust/Madeira pull request #676; 32 there). 8 to 32, default 8. One GetAdaptersAddresses "
+                        "poll asks for five tables twice each (count, then rows): ten results, which evict each other from eight. "
+                        "32 keeps them all for the window. Read when each program starts."},
+    "env.MADEIRA_WINPROC_PROBE_CACHE": {"category": "Debugging / logs", "title": "Look MADEIRA_DESKTOP up once per program for the winproc probe",
+                "kind": "bool", "default": "0", "sources": ["build/win32u-unix/message_ios.c"],
+                "note": "madeira-doge (willfaust/Madeira pull request #675; always on there). 1 (exactly): the [winproc-dbg] probe "
+                        "reads MADEIRA_DESKTOP once per process instead of searching the environment on every window message, and "
+                        "its counter stops at 30. Anything else: the lookup on every message, as before."},
     "env.MADEIRA_FEX_APPLE_FEATURES": {"category": "x86 emulation (FEX)", "title": "Use CSSC, FRINTTS and RPRES when the device has them",
                 "kind": "bool", "default": "0", "sources": ["tools/patch-fex-ios-apple-features.py", "app/Madeira/WineProcessBridge.m"],
                 "note": "madeira-doge (BCD pull request #95, 3d20e30; on by default there). 1 (exactly): the 64-bit emulator takes "

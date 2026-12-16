@@ -303,6 +303,7 @@ volatile int g_madeira_srv_eco_follow = 0;   /* env.MADEIRA_SRV_ECO_FOLLOW = 1 *
 volatile int g_madeira_srv_direct = 0;       /* env.MADEIRA_SRV_DIRECT = 1 or 2 */
 volatile int g_madeira_srv_idle_us = 0;      /* env.MADEIRA_SRV_IDLE_US = 100..50000, 0 = 1000 */
 volatile int g_madeira_srv_log_all = 0;      /* env.MADEIRA_SRV_LOG_ALL = 1 */
+volatile int g_madeira_srv_bell_l1 = 0;      /* env.MADEIRA_SRV_BELL_L1 = 1 (madeira-doge, upstream PR #673) */
 
 /* Session exit report for the library front end. The app marks one process as
  * its own: the program it hands to __wine_main below, which is the session's
@@ -1670,6 +1671,12 @@ static void *wine_process_thread(void *arg) {
                     g_madeira_srv_log_all = (la && la[0] == '1') ? 1 : 0;
                     g_madeira_srv_eco_follow = (ef && ef[0] == '1') ? 1 : 0;
                     g_madeira_srv_direct = (dr && (dr[0] == '1' || dr[0] == '2') && !dr[1]) ? dr[0] - '0' : 0;
+                    {   /* madeira-doge (upstream PR #673): 1: a doorbell pass reads a one-word summary first */
+                        const char *l1 = getenv("MADEIRA_SRV_BELL_L1");
+                        g_madeira_srv_bell_l1 = (l1 && l1[0] == '1' && !l1[1]) ? 1 : 0;
+                        if (g_madeira_srv_bell_l1)
+                            fprintf(stderr, "[madeira-env] madeira-doge server switch: MADEIRA_SRV_BELL_L1=1 (doorbell summary word)\n");
+                    }
                     if (g_madeira_srv_eco_follow || g_madeira_srv_direct || g_madeira_srv_idle_us || g_madeira_srv_log_all)
                         fprintf(stderr, "[madeira-env] server switches: MADEIRA_SRV_ECO_FOLLOW=%d MADEIRA_SRV_DIRECT=%d "
                                 "MADEIRA_SRV_IDLE_US=%d MADEIRA_SRV_LOG_ALL=%d\n", g_madeira_srv_eco_follow,
@@ -2444,6 +2451,7 @@ static void *wine_process_thread(void *arg) {
         unsetenv("MADEIRA_SRV_IDLE_US"); unsetenv("MADEIRA_SRV_LOG_ALL");
         g_madeira_srv_eco_follow = 0; g_madeira_srv_direct = 0;
         g_madeira_srv_idle_us = 0; g_madeira_srv_log_all = 0;
+        unsetenv("MADEIRA_SRV_BELL_L1"); g_madeira_srv_bell_l1 = 0;   /* madeira-doge */
 
         // Stop wineserver to prevent CPU spin (iOS kills for excessive CPU)
         dprintf(STDERR_FILENO, "[WineProc] stopping wineserver...\n");

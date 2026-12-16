@@ -473,13 +473,28 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
      * Log func + resolved procW for the first few calls per process. */
     {
         static int wp_cnt;
-        if (getenv("MADEIRA_DESKTOP") && wp_cnt++ < 30)
+        static int wp_mode = -1;
+        int mode = __atomic_load_n( &wp_mode, __ATOMIC_RELAXED );
+        if (mode < 0)
+        {
+            const char *wpc = getenv( "MADEIRA_WINPROC_PROBE_CACHE" );
+            mode = (wpc && wpc[0] == '1' && !wpc[1]) ? (getenv( "MADEIRA_DESKTOP" ) ? 2 : 1) : 0;
+            __atomic_store_n( &wp_mode, mode, __ATOMIC_RELAXED );
+        }
+        if (mode ? (mode == 2 && __atomic_load_n( &wp_cnt, __ATOMIC_RELAXED ) < 30 &&
+                    __atomic_fetch_add( &wp_cnt, 1, __ATOMIC_RELAXED ) < 30)
+                 : (getenv("MADEIRA_DESKTOP") && wp_cnt++ < 30))
         {
             struct win_proc_params tmp = { .func = params->func, .ansi = ansi };
             get_winproc_params( &tmp, TRUE );
             fprintf( stderr, "[winproc-dbg] hwnd=%p msg=0x%x func=%p -> procA=%p procW=%p\n",
                      hwnd, msg, params->func, tmp.procA, tmp.procW );
         }
+        /* wp_mode, madeira-doge (willfaust/Madeira PR #675, Guillaume Demay): with
+         * MADEIRA_WINPROC_PROBE_CACHE=1 the probe's desktop variable is looked up once per
+         * process instead of once per window message (getenv walks the whole environment),
+         * and the count stops at 30. Unset: wp_mode 0, the lookup on every message as
+         * before. 1 = cached, no desktop; 2 = cached, desktop. */
     }
 
     params->hwnd = get_full_window_handle( hwnd );

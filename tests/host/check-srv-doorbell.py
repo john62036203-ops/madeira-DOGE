@@ -42,6 +42,7 @@ harness = r'''
 typedef int semaphore_t;
 static sem_t real_sem;
 static semaphore_t ios_srv_wake_sem = 1;
+volatile int g_madeira_srv_bell_l1 = BELL_L1;   /* madeira-doge: env.MADEIRA_SRV_BELL_L1 (upstream PR #673) */
 #define semaphore_signal(s) sem_post(&real_sem)
 ''' + wake + r'''
 #define NTHREADS 8
@@ -127,10 +128,12 @@ with tempfile.TemporaryDirectory() as tmp:
     c.write_text(harness)
     exe = Path(tmp) / 'bell'
     cc = os.environ.get('CC', 'cc')
-    subprocess.run([cc, '-O2', '-pthread', '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-function',
-                    str(c), '-o', str(exe)], check=True)
-    out = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=600)
-    print('PASS:', out.stdout.strip())
+    # madeira-doge: once as before (every word walked), once with the summary word (MADEIRA_SRV_BELL_L1=1)
+    for l1 in ('0', '1'):
+        subprocess.run([cc, '-O2', '-pthread', '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-function',
+                        '-DBELL_L1=' + l1, str(c), '-o', str(exe)], check=True)
+        out = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=600)
+        print('PASS: MADEIRA_SRV_BELL_L1=' + l1 + ':', out.stdout.strip())
 
 # --- textual wiring -----------------------------------------------------------
 call = ntdll[ntdll.index('unsigned int server_call_unlocked( void *req_ptr )'):]
@@ -142,6 +145,8 @@ assert loop.index('semaphore_timedwait( ios_srv_wake_sem, wts );') < loop.index(
     < loop.index('if (!ios_fd_is_inet( i, pollfd[i].fd )) continue;'), 'bells after the wait, before the scans'
 assert loop.index('__atomic_store_n( &ios_srv_wake_pending, 0, __ATOMIC_SEQ_CST );') < loop.index('ios_doorbell_service();'), \
     'the pending flag is cleared before the bells are taken'
+assert "__atomic_load_n( &g_madeira_srv_bell_l1, __ATOMIC_RELAXED ) == 1" in service, 'the summary word is read only with the switch'
+assert service.index('return;\n    }\n\n    for (w = 0; w < IOS_SRV_BELL_WORDS; w++)') > 0, 'without the switch every word is walked, as before'
 assert 'else ios_full_scan = 1;' in loop, 'MADEIRA_SRV_DOORBELL=0: every pass is a full scan'
 assert 'ios_slow_pass = !ios_doorbell || ios_full_scan || now_ns - ios_last_slow >= ios_slow_ns;' in loop, \
     'sockets and fds are scanned when a full scan is due, every MADEIRA_SRV_POLL_US, or always without the doorbell'
