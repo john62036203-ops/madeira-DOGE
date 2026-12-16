@@ -13302,6 +13302,8 @@ static inline UINT64 maskbits( size_t idx )
  */
 static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot );  /* fwd-decl */
 static void ios_swap_release_range( void *base, size_t size, int copy_back );   /* ml1077 fwd-decls */
+static void ios_swap_hole_wait( const char *lo, size_t len );   /* madeira-doge MADEIRA_SWAP_HOLE_DEFER, below */
+static volatile unsigned ios_swap_hq_any;
 static void ios_swap_init( void );
 /* madeira-doge: is the calling pseudo-process a Steam game (image under
  * \steamapps\common\)? Cached per PEB. */
@@ -22225,7 +22227,9 @@ static int mprotect_range_raw( void *base, size_t size, BYTE set, BYTE clear )
 
 static int mprotect_range( void *base, size_t size, BYTE set, BYTE clear )
 {
-    int ret = mprotect_range_raw( base, size, set, clear );
+    int ret;
+    if (ios_swap_hq_any) ios_swap_hole_wait( base, size );   /* madeira-doge: a hole of this range still in flight */
+    ret = mprotect_range_raw( base, size, set, clear );
 #ifdef WINE_IOS
     {   /* ml1201: a watched page must lose write access again after any protection change */
         extern void ios_watch_after_protect( const void *base, size_t size, const char *why );
@@ -24749,6 +24753,7 @@ static void ios_swap_release_range( void *base, size_t size, int copy_back )
         lo = (char *)((uintptr_t)lo & ~(uintptr_t)host_page_mask);
         hi = (char *)(((uintptr_t)hi + host_page_mask) & ~(uintptr_t)host_page_mask);
     }
+    if (ios_swap_hq_any) ios_swap_hole_wait( lo, hi - lo );   /* madeira-doge: a hole of this range still in flight */
     while (i < ios_swap_n)
     {
         char *a = ios_swap_ext[i].va, *b = a + ios_swap_ext[i].len;
@@ -24819,6 +24824,137 @@ static void ios_swap_release_range( void *base, size_t size, int copy_back )
         dprintf( 2, "[swap] ml1077 released %p+0x%zx%s: %llu MB in %u extents, %llu releases, %llu unbacks\n",
                  base, size, copy_back ? " (copied back to anonymous)" : "", ios_swap_bytes >> 20, ios_swap_n, ios_swap_releases, ios_swap_unbacks );
 }
+/* madeira-doge: MADEIRA_SWAP_HOLE_DEFER=1 (off by default) takes the in-place decommit punch below off the
+ * virtual lock.
+ *
+ * God of War Ragnarok, builds 884-904: 12 to 15 such punches of 100 ms to 14 s in every session (22 to 48 s
+ * together, most in the first four minutes), each one under virtual_mutex, and in 13 of 90 hitch passes of
+ * build 904 the game's main thread waited on that mutex while TexStream, ShaderPackLoader or the Wad loader
+ * sat in this fcntl.
+ *
+ * ml1291 could queue a GIVEN-BACK range because nothing maps it any more. A hole in a reservation stays
+ * mapped, and FEX and the guest count on a decommitted range reading as zero, so here the range is made
+ * PROT_NONE under the lock and queued; a host thread punches it and makes it read/write again. Until then
+ * nobody may see or change it: a protection change (every commit goes through mprotect_range), a release, a
+ * second decommit and a fault on the range all wait for the hole first. Those waiters may hold
+ * virtual_mutex, so the hole thread never takes it -- it touches only the queue, under its own lock. A full
+ * queue, or a thread that could not start, falls back to the synchronous punch. A punch that fails zeroes
+ * the range by hand. */
+#define IOS_SWAP_HQ 256
+static struct { char *va; size_t len; uint64_t off; } ios_swap_hq[IOS_SWAP_HQ];   /* [0] is the one in flight */
+static unsigned ios_swap_hq_n;
+static int ios_swap_hq_state;   /* 0 not asked yet, 1 on, -1 off */
+static unsigned long long ios_swap_hq_total, ios_swap_hq_waits, ios_swap_hq_faults, ios_swap_hq_full;
+static pthread_mutex_t ios_swap_hq_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ios_swap_hq_work = PTHREAD_COND_INITIALIZER, ios_swap_hq_done = PTHREAD_COND_INITIALIZER;
+
+static void *ios_swap_hole_thread( void *arg )
+{
+    sigset_t all;
+    sigfillset( &all );
+    pthread_sigmask( SIG_BLOCK, &all, NULL );
+    pthread_setname_np( "madeira-swap-hole" );
+    for (;;)
+    {
+        char *va; size_t len; uint64_t off;
+        pthread_mutex_lock( &ios_swap_hq_lock );
+        while (!ios_swap_hq_n) pthread_cond_wait( &ios_swap_hq_work, &ios_swap_hq_lock );
+        va = ios_swap_hq[0].va; len = ios_swap_hq[0].len; off = ios_swap_hq[0].off;
+        pthread_mutex_unlock( &ios_swap_hq_lock );
+
+        if (ios_swap_punch_timed( off, len, "hole" ))
+        {
+            mprotect( va, len, PROT_READ | PROT_WRITE );
+            memset( va, 0, len );   /* the decommit-as-zero contract, the slow way */
+        }
+        else mprotect( va, len, PROT_READ | PROT_WRITE );
+
+        pthread_mutex_lock( &ios_swap_hq_lock );
+        memmove( &ios_swap_hq[0], &ios_swap_hq[1], (ios_swap_hq_n - 1) * sizeof(ios_swap_hq[0]) );
+        ios_swap_hq_any = --ios_swap_hq_n;
+        pthread_cond_broadcast( &ios_swap_hq_done );
+        pthread_mutex_unlock( &ios_swap_hq_lock );
+    }
+    return NULL;
+}
+
+/* Returns once no queued hole overlaps [lo, lo+len). The caller may hold virtual_mutex. */
+static void ios_swap_hole_wait( const char *lo, size_t len )
+{
+    unsigned i;
+    if (!ios_swap_hq_any) return;
+    pthread_mutex_lock( &ios_swap_hq_lock );
+    for (;;)
+    {
+        for (i = 0; i < ios_swap_hq_n; i++)
+            if (ios_swap_hq[i].va < lo + len && ios_swap_hq[i].va + ios_swap_hq[i].len > lo) break;
+        if (i == ios_swap_hq_n) break;
+        ios_swap_hq_waits++;
+        pthread_cond_wait( &ios_swap_hq_done, &ios_swap_hq_lock );
+    }
+    pthread_mutex_unlock( &ios_swap_hq_lock );
+}
+
+/* A fault on a range whose hole is still in flight: wait for it and have the access retried. */
+static int ios_swap_hole_fault( const char *addr )
+{
+    unsigned i; int hit = 0;
+    if (!ios_swap_hq_any) return 0;
+    pthread_mutex_lock( &ios_swap_hq_lock );
+    for (;;)
+    {
+        for (i = 0; i < ios_swap_hq_n; i++)
+            if (addr >= ios_swap_hq[i].va && addr < ios_swap_hq[i].va + ios_swap_hq[i].len) break;
+        if (i == ios_swap_hq_n) break;
+        if (!hit) ios_swap_hq_faults++;
+        hit = 1;
+        pthread_cond_wait( &ios_swap_hq_done, &ios_swap_hq_lock );
+    }
+    pthread_mutex_unlock( &ios_swap_hq_lock );
+    return hit;
+}
+
+int ios_swap_hole_fault_ext( const void *addr ) { return ios_swap_hole_fault( addr ); }   /* the Mach handler's entry */
+
+/* Called with virtual_mutex held, [lo, lo+len) inside one reservation extent and its dead pages dropped. */
+static int ios_swap_hole_defer( char *lo, size_t len, uint64_t off )
+{
+    int queued = 0;
+    if (!ios_swap_hq_state)
+    {
+        const char *e = getenv( "MADEIRA_SWAP_HOLE_DEFER" );
+        pthread_t t;
+        ios_swap_hq_state = -1;
+        if (e && e[0] == '1' && !pthread_create( &t, NULL, ios_swap_hole_thread, NULL ))
+        {
+            pthread_detach( t );
+            ios_swap_hq_state = 1;
+        }
+        if (e && e[0] == '1')
+            dprintf( 2, "[swap] madeira-doge MADEIRA_SWAP_HOLE_DEFER=1: in-place decommit punches %s\n",
+                     ios_swap_hq_state > 0 ? "run off the virtual lock" : "stay synchronous (no thread)" );
+    }
+    if (ios_swap_hq_state < 0) return 0;
+    pthread_mutex_lock( &ios_swap_hq_lock );
+    if (ios_swap_hq_n < IOS_SWAP_HQ)
+    {
+        /* In the queue first, PROT_NONE second, both under the queue lock: a fault on the range always finds
+         * the entry, and the hole thread cannot start on it before the stale pages are out of reach. */
+        ios_swap_hq[ios_swap_hq_n].va = lo; ios_swap_hq[ios_swap_hq_n].len = len; ios_swap_hq[ios_swap_hq_n].off = off;
+        ios_swap_hq_any = ++ios_swap_hq_n;
+        __sync_synchronize();
+        mprotect( lo, len, PROT_NONE );
+        queued = 1;
+        if (++ios_swap_hq_total <= 4 || (ios_swap_hq_total % 2048) == 0)
+            dprintf( 2, "[swap] madeira-doge hole %p+0x%zx queued (%llu queued, %u waiting, %llu waits, %llu fault waits, %llu full)\n",
+                     lo, len, ios_swap_hq_total, ios_swap_hq_n, ios_swap_hq_waits, ios_swap_hq_faults, ios_swap_hq_full );
+        pthread_cond_signal( &ios_swap_hq_work );
+    }
+    else ios_swap_hq_full++;
+    pthread_mutex_unlock( &ios_swap_hq_lock );
+    return queued;
+}
+
 /* ml1257: decommit inside a reservation extent. Punch the file range -- the
  * mapping stays, and a hole reads as zero -- instead of replacing it with
  * anonymous memory, which would leave every recommit anonymous. RW afterwards,
@@ -24836,7 +24972,13 @@ static int ios_swap_punch_resv( char *lo, size_t len )
         /* madeira-bcd: an extent served by the ml1150 RAM pool (IOS_POOL_FLAG)
          * has no file range to punch: the caller releases as before. */
         if (ios_swap_ext[i].off & IOS_POOL_FLAG) return 0;
+        if (ios_swap_hq_any) ios_swap_hole_wait( lo, len );   /* madeira-doge: an earlier hole of this range */
         msync( lo, len, MS_KILLPAGES );   /* ml1293: drop the dead dirty pages before the punch */
+        if (ios_swap_hole_defer( lo, len, ios_swap_ext[i].off + (lo - a) ))   /* madeira-doge: off the lock */
+        {
+            ++ios_swap_holes;
+            return 1;
+        }
         if (ios_swap_punch_timed( ios_swap_ext[i].off + (lo - a), len, "decommit" ))   /* ml1291: timed */
         {
             static int said;
@@ -30367,6 +30509,9 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
     void *addr = (void *)rec->ExceptionInformation[1];
     char *page = ROUND_ADDR( addr, host_page_mask );
     BYTE vprot;
+
+    /* madeira-doge MADEIRA_SWAP_HOLE_DEFER: the page is PROT_NONE only until its hole is punched */
+    if (ios_swap_hq_any && ios_swap_hole_fault( addr )) return STATUS_SUCCESS;
 
     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
     vprot = get_host_page_vprot( page );

@@ -3513,6 +3513,19 @@ static void *ios_mach_exception_thread( void *arg )
         {
             uintptr_t fault_addr = (uintptr_t)req->code[1];
 #ifdef WINE_IOS
+            /* madeira-doge MADEIRA_SWAP_HOLE_DEFER: a decommitted swap range is PROT_NONE only until its hole
+             * is punched. Wait for the hole here and let the thread retry the access with its state untouched:
+             * a fault in JIT code cannot go through the signal path (ml939). Nothing is queued, and this is one
+             * load of a zero, unless the switch is on. */
+            if (!handled && req->exception == EXC_BAD_ACCESS)
+            {
+                extern int ios_swap_hole_fault_ext( const void *addr );
+                if (ios_swap_hole_fault_ext( (const void *)fault_addr ))
+                {
+                    handled = 1;
+                    goto ios_exc_reply;
+                }
+            }
             /* ml939: THE SUB-FLOOR SERVICE BELONGS HERE, NOT IN segv_handler.
              *
              * ml938 put it in segv_handler and the emulation itself was correct --
