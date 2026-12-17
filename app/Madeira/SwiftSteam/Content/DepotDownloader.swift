@@ -432,6 +432,12 @@ final class DepotDownloader {
         // more readers at once; this device's own storage takes more.
         let external = prepared.paths.joined().first { !$0.isEmpty }.map { $0.contains("/LiveFiles/") || $0.contains("/External/") } ?? false
         let width = external ? 4 : 8
+        // madeira-doge: `env.MADEIRA_DEPOT_CHECK_SKIP_HOLES = 1` (off by default). A
+        // paused install's files are already at full size, so every chunk not in
+        // the journal is read again on each resume (74 GB in 5.7 minutes in one
+        // log), most of it space no chunk was ever written to. With this on, a
+        // chunk that touches such a hole is counted as missing without reading it.
+        let skipHoles = SteamSignIn.flag("MADEIRA_DEPOT_CHECK_SKIP_HOLES", default: false)
         let journals = try plans.indices.map { try JournalWriter(url: prepared.journals[$0]) }
         defer { journals.forEach { $0.close() } }
         var bad: [[WorkItem]] = plans.map { _ in [] }
@@ -443,7 +449,7 @@ final class DepotDownloader {
             func enqueue() {
                 guard next < checks.count else { return }
                 let check = checks[next]; next += 1
-                group.addTask { (check, try Self.checkFile(check.path, chunks: check.chunks)) }
+                group.addTask { (check, try Self.checkFile(check.path, chunks: check.chunks, skipHoles: skipHoles)) }
             }
             for _ in 0..<min(width, checks.count) { enqueue() }
             for try await (check, results) in group {
@@ -476,7 +482,7 @@ final class DepotDownloader {
     /// Reads one file once, front to back in 16 MB blocks, and compares each
     /// chunk (sorted by offset) with its SHA-1. A missing or short file fails
     /// the chunks it cannot supply.
-    private nonisolated static func checkFile(_ path: String, chunks: [DepotManifest.ChunkEntry]) throws -> [Bool] {
+    private nonisolated static func checkFile(_ path: String, chunks: [DepotManifest.ChunkEntry], skipHoles: Bool = false) throws -> [Bool] {
         var results = [Bool](repeating: false, count: chunks.count)
         let fd = open(path, O_RDONLY)
         guard fd >= 0 else { return results }
@@ -487,10 +493,30 @@ final class DepotDownloader {
         var block = [UInt8](repeating: 0, count: blockSize)
         var blockStart: UInt64 = 0, blockLength = 0
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        var holes = skipHoles
+        var dataStart: off_t = 0, dataEnd: off_t = 0
         for (i, chunk) in chunks.enumerated() {
             if i % 16 == 0 { try Task.checkCancellation() }
             let length = Int(chunk.uncompressedSize)
             guard chunk.sha.count == Int(CC_SHA1_DIGEST_LENGTH), length > 0, length <= blockSize else { continue }
+            // madeira-doge (skipHoles): [dataStart, dataEnd) is the written extent at
+            // or after this chunk, from lseek(SEEK_DATA / SEEK_HOLE). A chunk not
+            // wholly inside it was never fully written: missing, nothing to read.
+            // Any lseek error other than "no data from here on" turns this off for
+            // the file, and every chunk is read as before.
+            if holes {
+                let begin = off_t(chunk.offset), end = off_t(chunk.offset) + off_t(length)
+                if begin < dataStart || begin >= dataEnd {
+                    let data = lseek(fd, begin, SEEK_DATA)
+                    if data < 0 {
+                        if errno == ENXIO { dataStart = off_t.max; dataEnd = off_t.max } else { holes = false }
+                    } else {
+                        let hole = lseek(fd, data, SEEK_HOLE)
+                        if hole < 0 { holes = false } else { dataStart = data; dataEnd = hole }
+                    }
+                }
+                if holes, begin < dataStart || end > dataEnd { continue }
+            }
             // Refill when this chunk is not wholly inside the block.
             if chunk.offset < blockStart || chunk.offset + UInt64(length) > blockStart + UInt64(blockLength) {
                 blockStart = chunk.offset

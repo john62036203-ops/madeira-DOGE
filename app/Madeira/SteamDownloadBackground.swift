@@ -39,6 +39,8 @@ import UserNotifications
     static var continuedEnabled: Bool { SteamSignIn.flag("MADEIRA_BACKGROUND_DOWNLOADS", default: true) }
     /// Local notifications when a Steam download finishes, fails or pauses while Madeira is in the background (permission asked at the first download). 0: none, and no permission request.
     static var notificationsEnabled: Bool { SteamSignIn.flag("MADEIRA_DOWNLOAD_NOTIFICATIONS", default: true) }
+    /// madeira-doge: off by default. A background-download request that iOS accepted but never started is cancelled and submitted again when the next download starts, instead of blocking every later request until Madeira restarts.
+    static var resubmitEnabled: Bool { SteamSignIn.flag("MADEIRA_BG_DOWNLOAD_RESUBMIT", default: false) }
 
     /// Names the store in iOS's progress UI and in notifications.
     private let source: String
@@ -56,6 +58,7 @@ import UserNotifications
     private var graceTask: UIBackgroundTaskIdentifier = .invalid
     private var continued: AnyObject?            // BGContinuedProcessingTask (iOS 26+)
     private var continuedPending = false
+    private var pendingSince = Date.distantPast
     private var registered: String?
     private var observing = false
     private var askedNotifications = false
@@ -145,6 +148,16 @@ import UserNotifications
 
     @available(iOS 26.0, *)
     private func submitContinued() {
+        // madeira-doge: a request submitted when Madeira became active again after
+        // iOS expired the task was accepted but never ran (log of 2026-12-18), and
+        // `continuedPending` then refused every later submit, leaving only the
+        // short grace period. With the switch on, such a request is withdrawn.
+        if continuedPending, continued == nil, Self.resubmitEnabled,
+           Date().timeIntervalSince(pendingSince) >= 3, let stale = taskIdentifier {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: stale)
+            continuedPending = false
+            log("continued-processing request never ran; submitting again")
+        }
         guard continued == nil, !continuedPending, let identifier = taskIdentifier else { return }
         if registered != identifier {
             let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { [weak self] task in
@@ -160,6 +173,7 @@ import UserNotifications
         do {
             try BGTaskScheduler.shared.submit(request)
             continuedPending = true
+            pendingSince = Date()
             log("continued-processing submitted")
         } catch {
             log("continued-processing refused")

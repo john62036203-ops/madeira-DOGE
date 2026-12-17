@@ -221,6 +221,12 @@ In `Documents/madeira.cfg`, all on by default:
   grace period and the clean pause remain.
 - `env.MADEIRA_DOWNLOAD_NOTIFICATIONS = 0`: no notifications and no
   permission request.
+- `env.MADEIRA_BG_DOWNLOAD_RESUBMIT = 1` (madeira-doge, off by default): a
+  continued-processing request that iOS accepted but never started is
+  withdrawn and submitted again when the next download starts.
+- `env.MADEIRA_DEPOT_CHECK_SKIP_HOLES = 1` (madeira-doge, off by default): on
+  a resume, a chunk that touches file space no data was written to is counted
+  as missing without reading it.
 
 `env.MADEIRA_STEAM_TRACE = 1` adds protocol trace lines (message names and
 result codes, never payloads or credentials).

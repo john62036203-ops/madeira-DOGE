@@ -389,6 +389,17 @@ OVERLAY = {
                 "note": "madeira-doge (willfaust/Madeira pull request #676; 32 there). 8 to 32, default 8. One GetAdaptersAddresses "
                         "poll asks for five tables twice each (count, then rows): ten results, which evict each other from eight. "
                         "32 keeps them all for the window. Read when each program starts."},
+    "env.MADEIRA_DEPOT_CHECK_SKIP_HOLES": {"category": "Steam & Dock", "title": "Resuming a download: skip space that was never written",
+                "kind": "bool", "default": "0", "sources": ["app/Madeira/SwiftSteam/Content/DepotDownloader.swift"],
+                "note": "madeira-doge: off by default. A paused install's files are already at full size, so each resume reads every "
+                        "chunk that is not in the journal again (74 GB in 5.7 minutes in one log). With this on, a chunk that touches "
+                        "space no data was written to is counted as missing without reading it. Set in madeira.cfg. Untested on a device."},
+    "env.MADEIRA_BG_DOWNLOAD_RESUBMIT": {"category": "Steam & Dock", "title": "Background downloads: ask iOS again when a request never started",
+                "kind": "bool", "default": "0", "sources": ["app/Madeira/SteamDownloadBackground.swift"],
+                "note": "madeira-doge: off by default. After iOS ended a background download early, the next request was accepted but "
+                        "never ran, and no further request was made until Madeira restarted, so a locked phone paused the download after "
+                        "about 30 s. With this on, a request that has not started is withdrawn and submitted again when the next "
+                        "download starts. Set in madeira.cfg. Untested on a device."},
     "env.MADEIRA_WINPROC_PROBE_CACHE": {"category": "Debugging / logs", "title": "Look MADEIRA_DESKTOP up once per program for the winproc probe",
                 "kind": "bool", "default": "0", "sources": ["build/win32u-unix/message_ios.c"],
                 "note": "madeira-doge (willfaust/Madeira pull request #675; always on there). 1 (exactly): the [winproc-dbg] probe "
