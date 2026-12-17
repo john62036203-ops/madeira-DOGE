@@ -5,6 +5,7 @@
 import UIKit
 import BackgroundTasks
 import UserNotifications
+import AVFoundation
 
 // Steam downloads keep going when Madeira leaves the foreground
 // (docs/STEAM_LIBRARY.md, "Downloads in the background").
@@ -108,6 +109,7 @@ import UserNotifications
     /// A download became active (always a user action or its queue).
     func downloadStarted(appID: Int, name: String) {
         currentName = name
+        DownloadKeepAlive.shared.hold(suffix)
         requestNotificationPermission()
         if #available(iOS 26.0, *), Self.continuedEnabled { submitContinued() }
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
@@ -140,6 +142,7 @@ import UserNotifications
             }
         }
         guard queueEmpty else { return }
+        DownloadKeepAlive.shared.release(suffix)
         finishContinued(success: { if case .completed = outcome { return true }; return false }())
         endGrace()
     }
@@ -187,6 +190,12 @@ import UserNotifications
         task.progress.totalUnitCount = 1
         task.expirationHandler = { [weak self] in
             DispatchQueue.main.async {
+                // madeira-doge: the keep-alive audio keeps Madeira running, so the download goes on.
+                if DownloadKeepAlive.shared.isPlaying {
+                    self?.log("continued-processing expired; keep-alive audio is playing, downloads continue")
+                    self?.finishContinued(success: false)
+                    return
+                }
                 self?.log("continued-processing expired; pausing downloads")
                 self?.pauseDownloads?()
                 self?.notify("Download paused", body: "Open Madeira to continue downloading.")
@@ -213,7 +222,9 @@ import UserNotifications
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // Continued processing keeps the app running; only pause without it.
-                if self.continued == nil {
+                if self.continued == nil, DownloadKeepAlive.shared.isPlaying {
+                    self.log("background time over; keep-alive audio is playing, downloads continue")
+                } else if self.continued == nil {
                     self.log("background time over; pausing downloads")
                     self.pauseDownloads?()
                     self.notify("Download paused", body: "Open Madeira to continue downloading.")
@@ -248,5 +259,105 @@ import UserNotifications
         content.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "madeira.download.\(UUID().uuidString)",
                                                                      content: content, trigger: nil))
+    }
+}
+
+// madeira-doge: `env.MADEIRA_BG_DOWNLOAD_AUDIO = 1` (off by default). iOS ended
+// the continued-processing task after about 23 minutes of a locked download
+// (log of 2026-12-18) and the download then waited for Madeira to be opened.
+// With this on, Madeira plays a silent sound for as long as a download is
+// active, which iOS treats as background audio (UIBackgroundModes "audio" in
+// Info.plist) and so keeps the app running while locked; the two places that
+// pause downloads when background time ends leave them running while it plays.
+// It mixes with other apps' sound. The sound stops when the queue is empty or
+// paused. The audio session is not deactivated here: a game session that starts
+// next sets its own category and owns the session.
+// Log tag: [bg-download] keep-alive ...
+@MainActor final class DownloadKeepAlive {
+    static let shared = DownloadKeepAlive()
+    /// madeira-doge: off by default. While a Steam or Epic download is active Madeira plays a silent sound, so iOS keeps it running when the phone is locked and the download is not paused when its background time ends. Uses more battery. Untested on a device.
+    static var enabled: Bool { SteamSignIn.flag("MADEIRA_BG_DOWNLOAD_AUDIO", default: false) }
+
+    private var player: AVAudioPlayer?
+    private var holders = Set<String>()
+    private var observing = false
+    private var logged = 0
+
+    var isPlaying: Bool { player?.isPlaying == true }
+
+    private func log(_ line: String) {
+        guard logged < 32 else { return }
+        logged += 1
+        SteamLog.event("[bg-download] keep-alive " + line)
+    }
+
+    /// A download queue (Steam's or Epic's) has an active download.
+    func hold(_ who: String) {
+        guard Self.enabled else { return }
+        holders.insert(who)
+        observe()
+        start(reason: "download")
+    }
+
+    /// That queue is empty or paused.
+    func release(_ who: String) {
+        guard holders.remove(who) != nil, holders.isEmpty else { return }
+        if let current = player {
+            current.stop()
+            player = nil
+            log("audio stopped")
+        }
+    }
+
+    private func start(reason: String) {
+        guard !holders.isEmpty, !isPlaying else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let current: AVAudioPlayer
+            if let existing = player {
+                current = existing
+            } else {
+                current = try AVAudioPlayer(data: Self.silentWAV())
+                current.numberOfLoops = -1
+                current.volume = 0
+                player = current
+            }
+            let ok = current.play()
+            log("audio started ok=\(ok ? 1 : 0) reason=\(reason)")
+        } catch {
+            log("audio failed reason=\(reason)")
+        }
+    }
+
+    /// A call or an alarm stops the sound; start it again afterwards, and when Madeira leaves the foreground.
+    private func observe() {
+        guard !observing else { return }
+        observing = true
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+            let raw = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue ?? 0
+            MainActor.assumeIsolated {
+                if raw == AVAudioSession.InterruptionType.ended.rawValue { DownloadKeepAlive.shared.start(reason: "interruption-ended") }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { DownloadKeepAlive.shared.start(reason: "background") }
+        }
+    }
+
+    /// One second of 16-bit mono silence at 8 kHz, as a WAV file in memory.
+    private static func silentWAV() -> Data {
+        let rate: UInt32 = 8000
+        let dataSize: UInt32 = rate * 2
+        var bytes: [UInt8] = []
+        func u32(_ value: UInt32) { for shift in [0, 8, 16, 24] { bytes.append(UInt8((value >> UInt32(shift)) & 0xff)) } }
+        func u16(_ value: UInt16) { bytes.append(UInt8(value & 0xff)); bytes.append(UInt8(value >> 8)) }
+        bytes.append(contentsOf: Array("RIFF".utf8)); u32(36 + dataSize)
+        bytes.append(contentsOf: Array("WAVEfmt ".utf8))
+        u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+        bytes.append(contentsOf: Array("data".utf8)); u32(dataSize)
+        bytes.append(contentsOf: [UInt8](repeating: 0, count: Int(dataSize)))
+        return Data(bytes)
     }
 }

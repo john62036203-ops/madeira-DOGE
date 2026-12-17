@@ -155,7 +155,11 @@ permitted = re.findall(r'<key>BGTaskSchedulerPermittedIdentifiers</key>\s*<array
 require(len(permitted) == 1 and re.findall(r'<string>([^<]*)</string>', permitted[0])
         == ['$(PRODUCT_BUNDLE_IDENTIFIER).download.*', '$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*'],
         "Info.plist permits only the bundle's own .download.* (background downloads) and .pairing.* (JIT pairing) tasks")
-require('UIBackgroundModes' not in info, 'Info.plist asks for no background mode')
+# madeira-doge: one background mode, "audio", used only by the opt-in env.MADEIRA_BG_DOWNLOAD_AUDIO.
+modes = re.findall(r'<key>UIBackgroundModes</key>\s*<array>(.*?)</array>', info, re.S)
+require(len(modes) == 1 and re.findall(r'<string>([^<]*)</string>', modes[0]) == ['audio']
+        and 'SteamSignIn.flag("MADEIRA_BG_DOWNLOAD_AUDIO", default: false)' in sources['SteamDownloadBackground.swift'],
+        'Info.plist asks for the audio background mode only, for the opt-in download keep-alive (off by default)')
 background = sources['SteamDownloadBackground.swift']
 require('hasSuffix(".download.*")' in background and '+ suffix' in background and 'suffix: String = "queue"' in background and 'BGContinuedProcessingTaskRequest(identifier: identifier' in background,
         'the continued-processing task uses the permitted identifier, made concrete')

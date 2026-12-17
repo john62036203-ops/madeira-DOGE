@@ -205,8 +205,9 @@ permission is asked for when the first download starts.
 This needs one `Info.plist` entry: `BGTaskSchedulerPermittedIdentifiers` with
 `$(PRODUCT_BUNDLE_IDENTIFIER).download.*`. The task identifier is
 `<bundle id>.download.queue`, read back from that entry at run time, so a
-re-signed bundle keeps working or falls back to the grace period. There is no
-`UIBackgroundModes` entry. (`app/Madeira/SteamDownloadBackground.swift`,
+re-signed bundle keeps working or falls back to the grace period. The one
+`UIBackgroundModes` entry, `audio`, is used only by the opt-in
+`env.MADEIRA_BG_DOWNLOAD_AUDIO` (madeira-doge). (`app/Madeira/SteamDownloadBackground.swift`,
 ported from the fork, where it ran on the owner's devices.)
 
 ## Switches
@@ -221,6 +222,10 @@ In `Documents/madeira.cfg`, all on by default:
   grace period and the clean pause remain.
 - `env.MADEIRA_DOWNLOAD_NOTIFICATIONS = 0`: no notifications and no
   permission request.
+- `env.MADEIRA_BG_DOWNLOAD_AUDIO = 1` (madeira-doge, off by default): a silent
+  sound plays while a download is active, so iOS keeps Madeira running when
+  the phone is locked, and the download is not paused when its background
+  time ends.
 - `env.MADEIRA_BG_DOWNLOAD_RESUBMIT = 1` (madeira-doge, off by default): a
   continued-processing request that iOS accepted but never started is
   withdrawn and submitted again when the next download starts.

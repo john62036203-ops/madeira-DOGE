@@ -394,6 +394,12 @@ OVERLAY = {
                 "note": "madeira-doge: off by default. A paused install's files are already at full size, so each resume reads every "
                         "chunk that is not in the journal again (74 GB in 5.7 minutes in one log). With this on, a chunk that touches "
                         "space no data was written to is counted as missing without reading it. Set in madeira.cfg. Untested on a device."},
+    "env.MADEIRA_BG_DOWNLOAD_AUDIO": {"category": "Steam & Dock", "title": "Keep downloading while the phone is locked (silent audio)",
+                "kind": "bool", "default": "0", "sources": ["app/Madeira/SteamDownloadBackground.swift"],
+                "note": "madeira-doge: off by default. iOS ended a locked download after about 23 minutes and it waited until Madeira "
+                        "was opened again. With this on, Madeira plays a silent sound while a Steam or Epic download is active, so iOS "
+                        "keeps it running when locked, and the download is not paused when its background time ends. Uses more battery; "
+                        "iOS can still stop Madeira when memory is short. Set in madeira.cfg. Untested on a device."},
     "env.MADEIRA_BG_DOWNLOAD_RESUBMIT": {"category": "Steam & Dock", "title": "Background downloads: ask iOS again when a request never started",
                 "kind": "bool", "default": "0", "sources": ["app/Madeira/SteamDownloadBackground.swift"],
                 "note": "madeira-doge: off by default. After iOS ended a background download early, the next request was accepted but "
