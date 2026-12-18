@@ -24,8 +24,10 @@
  * WHAT IT DOES
  * ------------
  * create         H.264 (or H264_ES) in, NV12 / I420 / IYUV / YV12 / YUY2 out.
- * push_data      splits the sample into NAL units (Annex B start codes; a
- *                sample with none is tried as 4-byte length-prefixed), keeps
+ * push_data      splits the input into NAL units.  A sample with a time is
+ *                whole pictures (Annex B start codes; one with none is tried
+ *                as 4-byte length-prefixed).  A sample without a time is a
+ *                piece of the byte stream: NAL units may span samples.  Keeps
  *                the SPS and PPS, groups slices into access units and hands
  *                each to the wg_parser core's video backend (VideoToolbox,
  *                wg_parser_apple_ios.c) as length-prefixed NALs with an avcC
@@ -121,6 +123,11 @@ struct h264_transform
     int64_t au_pts;
     uint64_t au_duration;
     int au_has_duration;
+
+    /* byte-stream input (samples without a time): the bytes from the start code
+     * of the NAL unit still being received */
+    uint8_t *sb;
+    size_t sb_len, sb_cap, sb_scan;
 
     /* what the emit callback stamps a picture with */
     int cur_key, cur_has_duration;
@@ -606,6 +613,77 @@ static unsigned int h264_split( struct h264_transform *t, const uint8_t *data, s
     return count;
 }
 
+/* A caller that feeds the byte stream in arbitrary pieces (BLEACH Rebirth of
+ * Souls: 1233-byte samples without a time, log of 2026-12-18 12:41) has NAL
+ * units that span samples, so a unit is complete only when the next start
+ * code arrives, and a picture only when the next one begins (h264_nal) or at
+ * a drain.  Returns the number of NAL units completed. */
+static unsigned int h264_stream_push( struct h264_transform *t, const uint8_t *data, size_t size )
+{
+    size_t base = 0, j;
+    unsigned int count = 0;
+
+    if (t->sb_len + size > t->sb_cap)
+    {
+        size_t cap = t->sb_cap ? t->sb_cap : 262144;
+        uint8_t *grown;
+        while (cap < t->sb_len + size) cap *= 2;
+        if (cap > (64u << 20) || !(grown = realloc( t->sb, cap )))
+        {
+            /* no start code in 64 MB is not an H.264 byte stream */
+            t->sb_len = 0;
+            t->sb_scan = 0;
+            return 0;
+        }
+        t->sb = grown;
+        t->sb_cap = cap;
+    }
+    memcpy( t->sb + t->sb_len, data, size );
+    t->sb_len += size;
+
+    /* the buffer starts at a start code once the first one has been seen */
+    if (t->sb_len >= 3 && !(t->sb[0] == 0 && t->sb[1] == 0 && t->sb[2] == 1))
+    {
+        for (j = 0; j + 3 <= t->sb_len; j++)
+            if (t->sb[j] == 0 && t->sb[j + 1] == 0 && t->sb[j + 2] == 1) break;
+        if (j + 3 > t->sb_len) j = t->sb_len - 2;     /* keep what may be half a start code */
+        memmove( t->sb, t->sb + j, t->sb_len - j );
+        t->sb_len -= j;
+        t->sb_scan = 0;
+    }
+    if (t->sb_len < 3 || !(t->sb[0] == 0 && t->sb[1] == 0 && t->sb[2] == 1)) return 0;
+
+    j = t->sb_scan < 3 ? 3 : t->sb_scan;
+    while (j + 3 <= t->sb_len)
+    {
+        if (t->sb[j] == 0 && t->sb[j + 1] == 0 && t->sb[j + 2] == 1)
+        {
+            h264_nal( t, t->sb + base + 3, j - (base + 3) );
+            count++;
+            base = j;
+            j += 3;
+        }
+        else j++;
+    }
+    if (base)
+    {
+        memmove( t->sb, t->sb + base, t->sb_len - base );
+        t->sb_len -= base;
+    }
+    /* a start code may straddle this sample and the next */
+    t->sb_scan = t->sb_len > 2 ? t->sb_len - 2 : 0;
+    return count;
+}
+
+/* The end of a byte stream: what is buffered is the last NAL unit. */
+static void h264_stream_end( struct h264_transform *t )
+{
+    if (t->sb_len > 3 && t->sb[0] == 0 && t->sb[1] == 0 && t->sb[2] == 1)
+        h264_nal( t, t->sb + 3, t->sb_len - 3 );
+    t->sb_len = 0;
+    t->sb_scan = 0;
+}
+
 /* ---- output ---- */
 
 static void h264_copy_row( uint8_t *dst, const uint8_t *src, size_t have, size_t want, size_t pixel )
@@ -738,6 +816,7 @@ static NTSTATUS h264_transform_destroy( struct h264_transform *t )
     free( t->sps );
     for (i = 0; i < t->pps_count; i++) free( t->pps[i].data );
     free( t->au );
+    free( t->sb );
     pthread_mutex_unlock( &t->lock );
     pthread_mutex_destroy( &t->lock );
     free( t );
@@ -762,10 +841,15 @@ static NTSTATUS h264_transform_push_data( struct h264_transform *t, struct wg_sa
     t->au_pts = (sample->flags & WG_SAMPLE_FLAG_HAS_PTS) ? sample->pts : INT64_MIN;
     t->au_has_duration = !!(sample->flags & WG_SAMPLE_FLAG_HAS_DURATION);
     t->au_duration = sample->duration;
-    nals = h264_split( t, data, sample->size );
-    /* a sample is whole pictures (MFT_INPUT_STREAM_WHOLE_SAMPLES) */
-    h264_finish_unit( t );
-    if (t->pushes <= 3 || (!nals && t->errors++ < 8))
+    if (sample->flags & WG_SAMPLE_FLAG_HAS_PTS)
+    {
+        /* a sample with a time is whole pictures (MFT_INPUT_STREAM_WHOLE_SAMPLES) */
+        if (t->sb_len) h264_stream_end( t );
+        nals = h264_split( t, data, sample->size );
+        h264_finish_unit( t );
+    }
+    else nals = h264_stream_push( t, data, sample->size );
+    if (t->pushes <= 3)
         H264_LOG( "transform %p: sample %u, %u bytes, %u NAL units, time %s, %u pictures ready\n", t,
                   t->pushes, (unsigned)sample->size, nals,
                   (sample->flags & WG_SAMPLE_FLAG_HAS_PTS) ? "given" : "absent", t->q_count );
@@ -945,6 +1029,7 @@ static NTSTATUS h264_transform_get_status( struct h264_transform *t, UINT32 *acc
 static NTSTATUS h264_transform_drain( struct h264_transform *t )
 {
     pthread_mutex_lock( &t->lock );
+    h264_stream_end( t );
     h264_finish_unit( t );
     t->draining = 1;
     pthread_mutex_unlock( &t->lock );
@@ -956,6 +1041,8 @@ static NTSTATUS h264_transform_flush( struct h264_transform *t )
     pthread_mutex_lock( &t->lock );
     t->au_len = 0;
     t->au_has_vcl = t->au_key = 0;
+    t->sb_len = 0;
+    t->sb_scan = 0;
     h264_release_queue( t );
     if (t->dec && t->vb->flush) t->vb->flush( t->dec );
     t->draining = 0;
