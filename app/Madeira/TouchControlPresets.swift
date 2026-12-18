@@ -65,6 +65,8 @@ enum ControlPresetLayout {
     static let xboxName = "Xbox controller"
     static let gowID = "builtin.gow"
     static let gowName = "God of War"
+    static let ff7rID = "builtin.ff7r"
+    static let ff7rName = "FINAL FANTASY VII REMAKE"
     /// Mirrors `TouchControlsModel.baseDiameter`.
     static let baseDiameter = 64.0
 
@@ -243,6 +245,68 @@ extension ControlPresetLayout {
     }
 }
 
+extension ControlPresetLayout {
+    /// madeira-doge game layouts: FINAL FANTASY VII REMAKE, for thumbs.
+    ///
+    ///   選單 地圖                                  捷徑 A  B  Y  X (LB + face)
+    ///      ▲                                      隊友1 (LT)   隊友2 (RT)
+    ///    ◀   ▶  (D-pad: commands, characters)
+    ///      ▼        快捷 (LB)            鎖定 (R3)  特殊 (Y)   防禦 (RB)
+    ///   LS          衝刺 (L3)   [look]   指令 (A)  迴避 (B)     攻擊 (X)
+    ///
+    /// Same rules as the God of War layout: every control is an XInput mapping
+    /// drawn with the game's meaning, the middle of the screen is a floating
+    /// right stick, and the four shortcut slots are one button each.
+    static func ff7r(for screen: ControlPresetScreen) -> [TouchControl] {
+        let s = screen.landscape
+        let W = s.width, H = s.height
+        guard W > 0, H > 0 else { return [] }
+        let (L, R, T, B) = margins(s)
+        let left = L + 4, right = W - R - 4, top = T, bottom = H - max(B, 21)
+        var out: [TouchControl] = []
+        func add(_ name: String, _ caption: String?, _ symbol: String?, _ tint: String?, _ diameter: Double,
+                 _ x: Double, _ y: Double, wide: Bool = false) {
+            var c = TouchControl()
+            c.action = .pad(name)
+            c.caption = caption; c.symbol = symbol; c.tint = tint
+            if wide { c.wide = true }
+            c.scale = diameter / baseDiameter
+            c.nx = x / W
+            c.ny = y / H
+            out.append(c)
+        }
+        // The camera: the whole screen is a floating right stick. First, so every other control lies over it.
+        add("Look", nil, nil, nil, 64, W / 2, H / 2)
+        // Left hand: the stick, dash (the game's own toggle) beside it, the shortcut hold above that.
+        add("LS", nil, nil, nil, 132, left + 82, bottom - 67)
+        add("L3", "衝刺", "figure.run", "guard", 66, left + 206, bottom - 58)
+        add("LB", "快捷", "square.grid.2x2.fill", nil, 56, left + 206, bottom - 132)
+        add("Menu", "選單", "line.3.horizontal", nil, 46, left + 27, top + 47)
+        add("View", "地圖", "map.fill", nil, 46, left + 81, top + 47)
+        // D-pad: a small cross between the system row and the stick (command lists, switching characters).
+        let dx = left + 76, dy = top + 138, arm = 44.0
+        add("D↑", nil, "chevron.up", nil, 42, dx, dy - arm)
+        add("D←", nil, "chevron.left", nil, 42, dx - arm, dy)
+        add("D→", nil, "chevron.right", nil, 42, dx + arm, dy)
+        add("D↓", nil, "chevron.down", nil, 42, dx, dy + arm)
+        // Right hand: attack under the thumb, the rest around it.
+        add("X", "攻擊", "bolt.fill", "attack", 92, right - 46, bottom - 49)
+        add("Y", "特殊", "sparkles", "special", 76, right - 143, bottom - 122)
+        add("B", "迴避", "arrow.right.to.line", "guard", 70, right - 155, bottom - 34)
+        add("RB", "防禦", "shield.fill", "guard", 62, right - 46, bottom - 139)
+        add("A", "指令", "list.bullet", nil, 60, right - 242, bottom - 61)
+        add("R3", "鎖定", "scope", nil, 52, right - 232, bottom - 141)
+        // Allies' commands, and the four shortcut slots as one button each.
+        add("LT", "隊友1", "person.fill", nil, 54, right - 242, top + 106, wide: true)
+        add("RT", "隊友2", "person.2.fill", nil, 54, right - 130, top + 106, wide: true)
+        add("LB+A", "捷A", nil, "attack", 44, right - 189, top + 47)
+        add("LB+B", "捷B", nil, "attack", 44, right - 135, top + 47)
+        add("LB+Y", "捷Y", nil, "attack", 44, right - 81, top + 47)
+        add("LB+X", "捷X", nil, "attack", 44, right - 27, top + 47)
+        return out
+    }
+}
+
 /// The layout list: built-ins (read-only, in code), then the user's own
 /// (persisted). Pure value type; `ControlPresetsModel` owns the file.
 struct ControlPresetStore: Equatable {
@@ -251,6 +315,8 @@ struct ControlPresetStore: Equatable {
                       controls: ControlPresetLayout.xbox(for: .referencePhone)),
         ControlPreset(id: ControlPresetLayout.gowID, name: ControlPresetLayout.gowName,
                       controls: ControlPresetLayout.gow(for: .referencePhone)),   // madeira-doge game layouts
+        ControlPreset(id: ControlPresetLayout.ff7rID, name: ControlPresetLayout.ff7rName,
+                      controls: ControlPresetLayout.ff7r(for: .referencePhone)),   // madeira-doge game layouts
     ]
     static let maxNameLength = 40
 
@@ -354,6 +420,10 @@ struct ControlPresetStore: Equatable {
         }
         if p.id == ControlPresetLayout.gowID, let screen {   // madeira-doge game layouts
             let fitted = ControlPresetLayout.gow(for: screen)
+            if !fitted.isEmpty { controls = fitted }
+        }
+        if p.id == ControlPresetLayout.ff7rID, let screen {   // madeira-doge game layouts
+            let fitted = ControlPresetLayout.ff7r(for: screen)
             if !fitted.isEmpty { controls = fitted }
         }
         return controls.map { c in
