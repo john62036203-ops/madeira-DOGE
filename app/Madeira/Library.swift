@@ -4238,6 +4238,18 @@ struct LibraryDetailOptInToggles: View {
             Text("Some games read their movie files themselves and ask Windows only for an H.264 decoder. Madeira had none to give, and such a game can close when its first movie starts (BLEACH Rebirth of Souls). With this on the game gets a decoder that uses this device's own video decoder. Off: no decoder, as before. Takes effect at the next launch.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        // madeira-doge upstream PR #680: opt-in (tools/patch-dxmt-getdata-park.py)
+        Toggle("Wait briefly when the game polls the GPU in a tight loop (Direct3D 11, experimental)", isOn: Binding(get: { let v = bcd.value("env.MADEIRA_D3D11_GETDATA_PARK"); return !v.isEmpty && v != "0" }, set: { setBCDKey("env.MADEIRA_D3D11_GETDATA_PARK", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
+        if !bcd.value("env.MADEIRA_D3D11_GETDATA_PARK").isEmpty && bcd.value("env.MADEIRA_D3D11_GETDATA_PARK") != "0" {
+            Text("Some Direct3D 11 games wait for the GPU by asking \"is this query finished?\" over and over without pausing. That keeps a processor core fully busy, and each question can also cut the frame into extra pieces. With this on, after 16 such questions in a row the answer waits up to a quarter of a millisecond for the GPU first (from an upstream Madeira pull request that is not merged yet). May lower processor load and heat; does nothing for a game that does not poll this way. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if the frame rate drops or the picture stutters.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream PR #684: opt-in (tools/patch-dxmt-occlusion-no-flush.py)
+        Toggle("Do not split the frame at visibility tests (Direct3D 11, experimental)", isOn: Binding(get: { let v = bcd.value("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH"); return !v.isEmpty && v != "0" }, set: { setBCDKey("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
+        if !bcd.value("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH").isEmpty && bcd.value("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH") != "0" {
+            Text("Each time a Direct3D 11 game finishes a visibility test (occlusion query), the frame so far is sent to the GPU as its own piece. A game with many such tests ends up with many small pieces per frame, which costs processor and GPU time. With this on the tests no longer split the frame; their results can arrive a little later (from an upstream Madeira pull request that is not merged yet). Does nothing for a game without occlusion queries. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if objects pop in late, flicker or disappear.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

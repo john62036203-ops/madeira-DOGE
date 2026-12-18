@@ -242,6 +242,19 @@ OVERLAY = {
                 "note": "madeira-doge (BCD 0.1.665, from DXMT 7327fce and 1047544). 1: a sampler's MaxAnisotropy is clamped to 1..16, "
                         "and restoring a context's state rebinds the compute stage's own UAVs instead of the output merger's. Unset or 0: "
                         "as before. Only in d3d11-src.dll (env.MADEIRA_D3D11_SRC = 1). Read once."},
+    "env.MADEIRA_D3D11_GETDATA_PARK": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11: wait briefly in tight GetData loops",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-dxmt-getdata-park.py"],
+                "note": "madeira-doge (willfaust/Madeira PR #680, where it is on by default). Non-empty and not 0: after 16 "
+                        "unfinished GetData polls less than 250 us apart on an event, timestamp or occlusion query, GetData "
+                        "flushes only if the query's chunk is not submitted yet and waits up to 250 us for the GPU before it "
+                        "answers, instead of spinning and flushing on every poll. Unset or 0: as before. Only in "
+                        "d3d11-src.dll (env.MADEIRA_D3D11_SRC = 1). Read once; logged as [d3d11-getdata-park]."},
+    "env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11: no flush when an occlusion query ends",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-dxmt-occlusion-no-flush.py"],
+                "note": "madeira-doge (willfaust/Madeira PR #684, where it is on by default). Non-empty and not 0: End() of an "
+                        "occlusion or occlusion-predicate query no longer asks for a flush, so the frame is not cut into extra "
+                        "Metal command buffers; Present, Flush and a flushing GetData still submit. Unset or 0: as before. Only "
+                        "in d3d11-src.dll (env.MADEIRA_D3D11_SRC = 1). Read once; logged as [d3d11-occ-no-flush]."},
     "env.DXMT_CMDLIST_KEEP_BLOCK": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Recycled command lists keep one CPU block",
                 "kind": "bool", "default": "0", "sources": ["tools/patch-dxmt-cmdlist-keep-block.py"],
                 "note": "madeira-doge (willfaust/dxmt a4d8ab22, BCD 0.1.665). Non-empty and not 0: a recycled D3D11 command list "

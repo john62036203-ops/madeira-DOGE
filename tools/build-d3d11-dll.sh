@@ -228,6 +228,14 @@ python3 "$R/tools/patch-dxmt-depth-equal-skinned.py" "$OUT/tree/src/d3d11" \
 # 2 MB CPU block instead of freeing it (fewer NtFreeVirtualMemory and FEX range invalidations); opt-in.
 python3 "$R/tools/patch-dxmt-cmdlist-keep-block.py" "$OUT/tree/src/d3d11" \
     || echo "::warning::tools/patch-dxmt-cmdlist-keep-block.py did not apply; d3d11-src.dll is built without DXMT_CMDLIST_KEEP_BLOCK"
+# madeira-doge (willfaust/Madeira PR #680): env.MADEIRA_D3D11_GETDATA_PARK = 1, a tight run of unfinished GetData polls
+# waits up to 250 us for the GPU instead of spinning and flushing; opt-in.
+python3 "$R/tools/patch-dxmt-getdata-park.py" "$OUT/tree/src/d3d11" \
+    || echo "::warning::tools/patch-dxmt-getdata-park.py did not apply; d3d11-src.dll is built without MADEIRA_D3D11_GETDATA_PARK"
+# madeira-doge (willfaust/Madeira PR #684): env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH = 1, End of an occlusion query does not
+# ask for a flush (fewer Metal command buffers per frame); opt-in.
+python3 "$R/tools/patch-dxmt-occlusion-no-flush.py" "$OUT/tree/src/d3d11" \
+    || echo "::warning::tools/patch-dxmt-occlusion-no-flush.py did not apply; d3d11-src.dll is built without MADEIRA_D3D11_OCCLUSION_NO_FLUSH"
 grep -q "madeira-bcd: context state swap" "$OUT/tree/src/d3d11/d3d11_context_impl.cpp" || fail "the swap patch left d3d11_context_impl.cpp unchanged"
 
 # DXMT's meson.build: compiler_args, the project defines, buildtype=release
