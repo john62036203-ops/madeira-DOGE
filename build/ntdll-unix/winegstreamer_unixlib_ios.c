@@ -1604,6 +1604,10 @@ static void report_failures( struct wma_transform *transform )
     transform->short_tail_dropped = 0;
 }
 
+/* madeira-doge: the H.264 decoder transform (opt-in, env.MADEIRA_WG_H264 = 1).
+ * Every transform entry below hands a handle of that kind to it first. */
+#include "wg_h264_transform_ios.c"
+
 /***********************************************************************
  *           wg_transform_create
  */
@@ -1619,6 +1623,8 @@ static NTSTATUS transform_create( struct wg_transform_create_params *params )
     int err;
 
     params->transform = 0;
+
+    if (h264_is_input( &params->input_type )) return h264_transform_create( params );
 
     if (!in || !out)
     {
@@ -1792,6 +1798,7 @@ static NTSTATUS transform_destroy( wg_transform_t handle )
 {
     struct wma_transform *transform = get_transform( handle );
 
+    if (h264_get( handle )) return h264_transform_destroy( h264_get( handle ) );
     if (!transform) return STATUS_INVALID_HANDLE;
 
     pthread_mutex_lock( &transform->lock );
@@ -1830,6 +1837,7 @@ static NTSTATUS transform_push_data( wg_transform_t handle, struct wg_sample *sa
     struct wma_transform *transform = get_transform( handle );
     NTSTATUS status;
 
+    if (sample && h264_get( handle )) return h264_transform_push_data( h264_get( handle ), sample, data, result );
     if (!transform || !sample) return STATUS_INVALID_HANDLE;
     /* No fake success: bytes with nowhere to read
      * them from is a caller bug, and quietly accepting them would look like a
@@ -1901,6 +1909,7 @@ static NTSTATUS transform_read_data( wg_transform_t handle, struct wg_sample *sa
     struct wma_transform *transform = get_transform( handle );
     size_t avail, copy, frames;
 
+    if (sample && h264_get( handle )) return h264_transform_read_data( h264_get( handle ), sample, data, result );
     if (!transform || !sample) return STATUS_INVALID_HANDLE;
     /* Consuming PCM into a buffer that does not exist would lose it silently. */
     if (sample->max_size && !data) return STATUS_INVALID_PARAMETER;
@@ -1967,6 +1976,7 @@ static NTSTATUS transform_get_output_type( wg_transform_t handle, struct wg_medi
     struct wma_transform *transform = get_transform( handle );
     UINT32 size;
 
+    if (h264_get( handle )) return h264_transform_get_output_type( h264_get( handle ), type );
     if (!transform) return STATUS_INVALID_HANDLE;
 
     pthread_mutex_lock( &transform->lock );
@@ -1996,6 +2006,7 @@ static NTSTATUS transform_set_output_type( wg_transform_t handle, const struct w
     BYTE *copy;
     UINT tag;
 
+    if (h264_get( handle )) return h264_transform_set_output_type( h264_get( handle ), type );
     if (!transform) return STATUS_INVALID_HANDLE;
     if (!out) return STATUS_NOT_SUPPORTED;
 
@@ -2100,6 +2111,8 @@ static NTSTATUS wma_transform_get_status( void *args )
     struct wg_transform_get_status_params *params = args;
     struct wma_transform *transform = get_transform( params->transform );
 
+    if (h264_get( params->transform ))
+        return h264_transform_get_status( h264_get( params->transform ), &params->accepts_input );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     params->accepts_input = (transform->pcm_len == transform->pcm_pos);
@@ -2112,6 +2125,7 @@ static NTSTATUS wma_transform_drain( void *args )
     struct wma_transform *transform = get_transform( *(wg_transform_t *)args );
     NTSTATUS status;
 
+    if (h264_get( *(wg_transform_t *)args )) return h264_transform_drain( h264_get( *(wg_transform_t *)args ) );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     WMA_LOG( "drain: transform=%p after %u packets\n", transform, transform->packet_count );
@@ -2141,6 +2155,7 @@ static NTSTATUS wma_transform_flush( void *args )
 {
     struct wma_transform *transform = get_transform( *(wg_transform_t *)args );
 
+    if (h264_get( *(wg_transform_t *)args )) return h264_transform_flush( h264_get( *(wg_transform_t *)args ) );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     report_failures( transform );

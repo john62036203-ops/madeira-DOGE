@@ -4232,6 +4232,12 @@ struct LibraryDetailOptInToggles: View {
             Text("Gives the named threads the real-time scheduling audio threads get, ahead of everything else, to see whether iOS then runs them on the performance cores at full speed. Can stutter, break the sound or do nothing; turn it off if the game gets worse. Read when the game starts ([thread-qos] in the log).")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        // madeira-doge: opt-in (build/ntdll-unix/wg_h264_transform_ios.c)
+        Toggle("H.264 decoder for games that decode their own video (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_WG_H264") == "1" }, set: { setBCDKey("env.MADEIRA_WG_H264", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_WG_H264") == "1" {
+            Text("Some games read their movie files themselves and ask Windows only for an H.264 decoder. Madeira had none to give, and such a game can close when its first movie starts (BLEACH Rebirth of Souls). With this on the game gets a decoder that uses this device's own video decoder. Off: no decoder, as before. Takes effect at the next launch.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
