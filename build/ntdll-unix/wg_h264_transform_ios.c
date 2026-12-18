@@ -796,7 +796,12 @@ static NTSTATUS h264_transform_read_data( struct h264_transform *t, struct wg_sa
         }
         f = t->q[0];
         memset( &planes, 0, sizeof(planes) );
-        if (t->vb->map( f.handle, &planes ) && planes.y && planes.uv && planes.width && planes.height) break;
+        /* map() returns 0 when the planes are valid (wg_parser_apple_ios.c vt_map) */
+        if (!t->vb->map( f.handle, &planes ))
+        {
+            if (planes.y && planes.uv && planes.width && planes.height) break;
+            if (t->vb->unmap) t->vb->unmap( f.handle );
+        }
         /* a picture that cannot be read is skipped, not delivered as garbage */
         if (t->errors++ < 8) H264_LOG( "transform %p: decoded picture could not be mapped; skipped\n", t );
         t->vb->release( f.handle );
