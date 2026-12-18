@@ -153,6 +153,13 @@ fi
 xi_patched=0
 if [ -n "$XI" ]; then
     python3 "$R/tools/patch-wine-xinput-vibration.py" "$R/wine/dlls/xinput1_3/main.c" && xi_patched=1
+    # madeira-doge: env.MADEIRA_XINPUT_EXE_PATCH (byte patches for the program's
+    # own exe, applied when it loads XInput; BLEACH Rebirth of Souls reads the
+    # pad through Steam Input only). Without it the xinput build goes on as before.
+    if [ "$xi_patched" = 1 ]; then
+        python3 "$R/tools/patch-wine-xinput-exe-patch.py" "$R/wine/dlls/xinput1_3/main.c" ||
+            echo "::warning::xinput exe-patch (MADEIRA_XINPUT_EXE_PATCH) did not apply; xinput is built without it"
+    fi
     # Old objects from an unpatched build must not satisfy make.
     for d in $XI; do rm -f "$B/dlls/$d/arm64ec-windows/$d.dll" "$B/dlls/$d"/arm64ec-windows/*.o; done
 fi
