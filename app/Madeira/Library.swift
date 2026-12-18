@@ -3435,126 +3435,9 @@ struct LibraryDetail: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    // madeira-doge pass-area: per-game, stored in the game's own file
-                    Toggle("Render only the drawn area (experimental)", isOn: Binding(get: { bcd.value("pass-area") == "1" }, set: { setBCDKey("pass-area", $0 ? "1" : "") }))
-                    if bcd.value("pass-area") == "1" {
-                        Text("Each render pass loads and stores only the part of its target the game draws into, instead of the whole target. Saves GPU memory bandwidth in games with oversized targets (Ninja's Dawn). Turn it off if parts of the picture go missing.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge depth-overwrite-skip: per-game, in the game's own file
-                    Toggle("Skip reloading depth the game overwrites (experimental)", isOn: Binding(get: { bcd.value("depth-overwrite-skip") == "1" }, set: { setBCDKey("depth-overwrite-skip", $0 ? "1" : "") }))
-                    if bcd.value("depth-overwrite-skip") == "1" {
-                        Text("A render pass whose first draw rewrites the whole depth buffer does not read the old one back first. Saves GPU memory bandwidth (Ninja's Dawn). Turn it off if shadows, outlines or parts of the picture flicker or break.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge MADEIRA_THREAD_QOS (upstream 0ebb11c) with an Unreal Engine preset: per-game
-                    Toggle("Keep Unreal Engine worker threads off the performance cores (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_QOS", $0 ? "Background Worker*=utility;IoDispatcher*=utility;Foreground Worker*=user-initiated;AsyncLoading*=user-initiated;AudioMixer*=user-initiated" : "") }))
-                    if !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty {
-                        Text("Unreal Engine's worker pools (Background/Foreground Worker, IoDispatcher, AsyncLoading, AudioMixer) run at a lower iOS priority, so the game thread, render thread and RHI thread keep the two performance cores (Dark Souls III's main thread spent 19 % of its time on the efficiency cores before). Turn it off if loading gets slower or the sound crackles.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD FEX ARM64EC transition overlays (opt-in, tools/patch-fex-ios-ec-*.py)
-                    Toggle("Faster calls between game code and Windows code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EC_FAST", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" {
-                        Text("Shorter FEX code paths each time the x86-64 game calls into or returns from the ARM64 Windows libraries (from BCD; Playport measured a few percent more fps with a similar change). Turn it off if the game crashes or behaves differently.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge upstream #518: opt-in (tools/patch-fex-ios-smc-16k.py)
-                    Toggle("Catch code the game rewrites on whole 16 KB pages (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SMC_16K", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" {
-                        Text("FEX watches for game code that rewrites itself on the iPhone's 16 KB memory pages instead of 4 KB pieces, so a rewrite next to other code is no longer missed (from upstream Madeira; JIT and anti-cheat code such as Age of Empires IV's or an emulator inside Madeira). May let \"Check every instruction\" style settings (FEX_SMCCHECKS = full) be removed. Turn it off if the game gets slower or crashes.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD PR #46 (76e4fab): opt-in here (tools/patch-fex-ios-split-lock.py)
-                    Toggle("Do misaligned atomic operations inline (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SPLIT_LOCK", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" {
-                        Text("An x86 atomic operation that straddles a 16-byte boundary faults on Apple's processors and was redone by Madeira's exception handler, 25-30 microseconds each ([mach_exc] UNALIGNED-LSE in the log). FEX now checks first and does it inline under a lock, with the same result (from BCD; Far Cry 4 started much faster). Only helps games whose log shows many UNALIGNED-LSE lines. Turn it off if the game hangs or crashes.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD pull request #95 (3d20e30): opt-in (tools/patch-fex-ios-apple-features.py)
-                    Toggle("Use newer Apple CPU instructions in translated code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_APPLE_FEATURES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_APPLE_FEATURES", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_APPLE_FEATURES") == "1" {
-                        Text("The 64-bit emulator uses CSSC (bit counting, min/max) and FRINTTS (float-to-integer rounding) instructions when this device reports them, so those x86 operations take fewer instructions (from BCD pull request #95, not yet merged there). RPRES is used only together with AFP. May lower CPU load slightly in 64-bit games; a device without them is unchanged. The log shows an [apple-features] line with what was found. Turn it off if the game crashes or behaves differently.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD 0.1.1014 (thebcd69/bcd-games#112): opt-in (tools/patch-fex-ios-flush-selfshared.py)
-                    Toggle("Skip a code-cache flush that would wait on its own lock (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_FLUSH_SELFSHARED") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_FLUSH_SELFSHARED", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_FLUSH_SELFSHARED") == "1" {
-                        Text("While the 64-bit emulator compiles a block it holds its code lock, and it flushes its own freshly written code. After a burst of guest exceptions that flush could call back into the emulator, which then waited for the same lock on the same thread forever: the game freezes for good (from BCD 0.1.1014, found in Football Manager 27). With this on the callback returns instead, and the log shows [flush-selfshared] lines when it happened. Only helps a game that freezes permanently after many exceptions. Turn it off if the game crashes or behaves differently.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge upstream PR #673 (Guillaume Demay): opt-in (build/wineserver/fd_ios.c)
-                    Toggle("Wine server: check one summary word for waiting requests (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_BELL_L1", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" {
-                        Text("Every pass of the Wine server's loop walked 256 words to find the threads that rang its request doorbell. With this on it reads one summary word first and only the groups that word names (from upstream pull request #673, not yet merged there). Saves a little server CPU time on every request; the requests are served the same way. Turn it off if the game hangs or stutters more.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge upstream PR #676 (Guillaume Demay): opt-in (build/ntdll-unix/nsi_network_ios.c)
-                    Toggle("Keep 32 network table results instead of 8", isOn: Binding(get: { bcd.value("env.MADEIRA_NSI_CACHE_SLOTS") == "32" }, set: { setBCDKey("env.MADEIRA_NSI_CACHE_SLOTS", $0 ? "32" : "") }))
-                    if bcd.value("env.MADEIRA_NSI_CACHE_SLOTS") == "32" {
-                        Text("A program that polls the network adapters (GetAdaptersAddresses) asks for five tables twice each, ten results, and the short-lived copy Madeira keeps held only eight, so every poll rebuilt some tables from iOS again (from upstream pull request #676, not yet merged there). With this on 32 results are kept. Lowers CPU load only in games or launchers that poll the network many times a second; nothing else changes.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge upstream PR #675 (Guillaume Demay): opt-in (build/win32u-unix/message_ios.c)
-                    Toggle("Look up the desktop debug setting once, not on every window message", isOn: Binding(get: { bcd.value("env.MADEIRA_WINPROC_PROBE_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_WINPROC_PROBE_CACHE", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_WINPROC_PROBE_CACHE") == "1" {
-                        Text("Each window message searched the whole environment for MADEIRA_DESKTOP, a debug setting. With this on each program looks once and remembers the answer (from upstream pull request #675, not yet merged there). A very small CPU saving in games that send many window messages; nothing else changes.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD 0.1.1005 change: opt-in (build/ntdll-unix/virtual_ios.c)
-                    Toggle("Read image headers safely when checking code pages (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" }, set: { setBCDKey("env.MADEIRA_IMG_EXEC_SAFE_READ", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" {
-                        Text("When Madeira checks whether an address belongs to a program's code, it reads that program's file headers; if the program was already unloaded, the read itself crashes the game. With this on, the headers are copied through the kernel, which fails cleanly instead (from BCD 0.1.1005; MiSide). Only helps a game that crashes right after it unloads a DLL or a mapped file. Slightly slower on that path. Turn it off if nothing changes.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD 0.1.721 (willfaust/FEX PR #40): opt-in (tools/patch-fex-ios-section-skip.py)
-                    Toggle("Skip code invalidation when data file views are unmapped (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SECTION_SKIP", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" {
-                        Text("Each time a game unmaps a file view, the 64-bit emulator takes its code-invalidation lock and walks every thread's code cache, even when that memory never held code. Games that stream assets through file views do this dozens of times a second. With this on, a view that never was executable is skipped (from BCD 0.1.721; RDR2, GTA V, Fallout 4 logs). May help stutter or hangs behind [fexlock] STUCK lines in 64-bit games; the log shows [iOS-xrem] via=section-data lines when it steps in. Turn it off if the game crashes or shows broken code behaviour.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD PR #73 (ceae1eb): opt-in (tools/patch-fex-ios-exec-recheck.py)
-                    Toggle("Recheck executable mapped memory before failing (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EXEC_RECHECK", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" {
-                        Text("When the 64-bit emulator is about to refuse code at an address it has no record of, it first asks Windows about that memory; if it is a committed, executable mapped view (not a guard page, not ordinary data), just that 4 KB page is accepted and the game goes on instead of crashing (from BCD; Turing Complete started with it). Only helps a game that crashes at launch or when code is generated at run time. The log shows [tc-exec-recheck] restored ... lines when it steps in. Turn it off if the game crashes or hangs.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge upstream Madeira PR #615 (6cfcc82): opt-in (build/ntdll-unix/process_ios.c)
-                    Toggle("Keep 64-bit games from turning off DEP (JIT pool, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DEP_CALLER") == "1" }, set: { setBCDKey("env.MADEIRA_DEP_CALLER", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_DEP_CALLER") == "1" {
-                        Text("Only a 32-bit program may change its DEP setting, as on Windows. Before, a 64-bit game that loaded a DLL without DEP support while any 32-bit program (a launcher or helper) was running turned DEP off for the whole session, and every 32-bit program's DLLs were then copied into the JIT pool, taking room the game's own code needs (from upstream Madeira: about 50 MB with Ubisoft Connect, and a lower frame rate). A [dep-caller] line in the log shows it stepped in. Turn it off if a game fails to start.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge upstream Madeira PR #609: opt-in (build/ntdll-unix/server_ios.c)
-                    Toggle("Reuse slots of child programs that have ended (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" }, set: { setBCDKey("env.MADEIRA_PROC_SLOT_REUSE", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" {
-                        Text("Madeira had room for 64 child programs per session in total, even after earlier ones ended, so a launcher that starts a helper now and then could no longer start the game or a crash handler after a while ([Wine child] proc-socket table FULL in the log). With this on, a slot is reused once its program has ended (from upstream Madeira). Turn it off if programs fail to start or the session freezes.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge nofootprint-probe (WindowsiOS's ledger-exempt memory): opt-in, diagnostic only
-                    Toggle("Test memory that does not count toward the limit (diagnostic)", isOn: Binding(get: { bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" }, set: { setBCDKey("env.MADEIRA_NOFOOTPRINT_PROBE", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" {
-                        Text("At game start, while the debugger is attached, Madeira briefly takes 256 MB four different ways, writes to it and frees it, and logs ([nofp-probe]) whether iOS counted it toward the app's memory limit. Nothing else changes; start takes about a second longer. Send the log, then turn it off.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge BCD 0.1.653: opt-in here (tools/patch-fex-ios-bcd653-optin.py)
-                    Toggle("Emulator crash fixes from BCD 0.1.653 (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_BCD_FIXES", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" {
-                        Text("Three fixes from BCD for 64-bit games: helper programs a game starts (services.exe, cmd.exe and the like) no longer crash at once in the emulator; quitting a game no longer crashes in the emulator now and then (about 3 in 100 exits in BCD's logs); a thread that ends no longer leaves a stale pointer behind that a later error could crash on. A [fex-bcd-fixes] line in the log says it is on. Turn it off if the game hangs at start or on exit.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c cpu-spin)
-                    Toggle("Keep one core busy so iOS raises the CPU speed (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_CPU_SPIN") == "1" }, set: { setBCDKey("env.MADEIRA_CPU_SPIN", $0 ? "1" : "") }))
-                    if bcd.value("env.MADEIRA_CPU_SPIN") == "1" {
-                        Text("One extra thread does nothing but spin while the game shows frames. The cores of a group share one speed, so a thread that is always busy may make iOS run the game's threads next to it faster. It burns a core's worth of battery and heat, and may do nothing or make the game slower; turn it off then. Read when the game starts ([cpu-spin] in the log).")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c MADEIRA_THREAD_RT), God of War's thread names
-                    Toggle("Run God of War's worker and render threads as real-time (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_RT").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_RT", $0 ? "TaskManager*;DxRenderThread*;dxmt-encode-thr*" : "") }))
-                    if !bcd.value("env.MADEIRA_THREAD_RT").isEmpty {
-                        Text("Gives the named threads the real-time scheduling audio threads get, ahead of everything else, to see whether iOS then runs them on the performance cores at full speed. Can stutter, break the sound or do nothing; turn it off if the game gets worse. Read when the game starts ([thread-qos] in the log).")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    // madeira-doge (build 913 closed at start: this Section's closure overflowed the 1 MB main stack once four more
+                    // toggles were added): these opt-in toggles are their own view, so the closure and its view type stay smaller.
+                    LibraryDetailOptInToggles(bcd: bcd, setBCDKey: { setBCDKey($0, $1) })
                     // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c frame-wg, tools/patch-winemetal-frame-wg.py)
                     bcdPicker("Tell iOS each frame's deadline (experimental)", "env.MADEIRA_FRAME_WG", [("", "Off (default)"), ("30", "30 fps"), ("40", "40 fps"), ("60", "60 fps")])
                     if !bcd.value("env.MADEIRA_FRAME_WG").isEmpty {
@@ -4219,6 +4102,135 @@ struct LibraryDetail: View {
                 if command == "back" { model.save(entry); dismiss() }
                 if command == "accept" { start() }
             }
+        }
+    }
+}
+
+/// madeira-doge: a run of per-game opt-in toggles of the Game details "Display" section, taken out of
+/// LibraryDetail.body so that section's closure needs less stack (crash report of 2026-12-18 09:49, build 913).
+struct LibraryDetailOptInToggles: View {
+    let bcd: BCDGameValues
+    let setBCDKey: (String, String) -> Void
+    var body: some View {
+        // madeira-doge pass-area: per-game, stored in the game's own file
+        Toggle("Render only the drawn area (experimental)", isOn: Binding(get: { bcd.value("pass-area") == "1" }, set: { setBCDKey("pass-area", $0 ? "1" : "") }))
+        if bcd.value("pass-area") == "1" {
+            Text("Each render pass loads and stores only the part of its target the game draws into, instead of the whole target. Saves GPU memory bandwidth in games with oversized targets (Ninja's Dawn). Turn it off if parts of the picture go missing.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge depth-overwrite-skip: per-game, in the game's own file
+        Toggle("Skip reloading depth the game overwrites (experimental)", isOn: Binding(get: { bcd.value("depth-overwrite-skip") == "1" }, set: { setBCDKey("depth-overwrite-skip", $0 ? "1" : "") }))
+        if bcd.value("depth-overwrite-skip") == "1" {
+            Text("A render pass whose first draw rewrites the whole depth buffer does not read the old one back first. Saves GPU memory bandwidth (Ninja's Dawn). Turn it off if shadows, outlines or parts of the picture flicker or break.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge MADEIRA_THREAD_QOS (upstream 0ebb11c) with an Unreal Engine preset: per-game
+        Toggle("Keep Unreal Engine worker threads off the performance cores (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_QOS", $0 ? "Background Worker*=utility;IoDispatcher*=utility;Foreground Worker*=user-initiated;AsyncLoading*=user-initiated;AudioMixer*=user-initiated" : "") }))
+        if !bcd.value("env.MADEIRA_THREAD_QOS").isEmpty {
+            Text("Unreal Engine's worker pools (Background/Foreground Worker, IoDispatcher, AsyncLoading, AudioMixer) run at a lower iOS priority, so the game thread, render thread and RHI thread keep the two performance cores (Dark Souls III's main thread spent 19 % of its time on the efficiency cores before). Turn it off if loading gets slower or the sound crackles.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD FEX ARM64EC transition overlays (opt-in, tools/patch-fex-ios-ec-*.py)
+        Toggle("Faster calls between game code and Windows code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EC_FAST", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_EC_FAST") == "1" {
+            Text("Shorter FEX code paths each time the x86-64 game calls into or returns from the ARM64 Windows libraries (from BCD; Playport measured a few percent more fps with a similar change). Turn it off if the game crashes or behaves differently.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream #518: opt-in (tools/patch-fex-ios-smc-16k.py)
+        Toggle("Catch code the game rewrites on whole 16 KB pages (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SMC_16K", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_SMC_16K") == "1" {
+            Text("FEX watches for game code that rewrites itself on the iPhone's 16 KB memory pages instead of 4 KB pieces, so a rewrite next to other code is no longer missed (from upstream Madeira; JIT and anti-cheat code such as Age of Empires IV's or an emulator inside Madeira). May let \"Check every instruction\" style settings (FEX_SMCCHECKS = full) be removed. Turn it off if the game gets slower or crashes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD PR #46 (76e4fab): opt-in here (tools/patch-fex-ios-split-lock.py)
+        Toggle("Do misaligned atomic operations inline (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SPLIT_LOCK", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_SPLIT_LOCK") == "1" {
+            Text("An x86 atomic operation that straddles a 16-byte boundary faults on Apple's processors and was redone by Madeira's exception handler, 25-30 microseconds each ([mach_exc] UNALIGNED-LSE in the log). FEX now checks first and does it inline under a lock, with the same result (from BCD; Far Cry 4 started much faster). Only helps games whose log shows many UNALIGNED-LSE lines. Turn it off if the game hangs or crashes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD pull request #95 (3d20e30): opt-in (tools/patch-fex-ios-apple-features.py)
+        Toggle("Use newer Apple CPU instructions in translated code (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_APPLE_FEATURES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_APPLE_FEATURES", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_APPLE_FEATURES") == "1" {
+            Text("The 64-bit emulator uses CSSC (bit counting, min/max) and FRINTTS (float-to-integer rounding) instructions when this device reports them, so those x86 operations take fewer instructions (from BCD pull request #95, not yet merged there). RPRES is used only together with AFP. May lower CPU load slightly in 64-bit games; a device without them is unchanged. The log shows an [apple-features] line with what was found. Turn it off if the game crashes or behaves differently.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD 0.1.1014 (thebcd69/bcd-games#112): opt-in (tools/patch-fex-ios-flush-selfshared.py)
+        Toggle("Skip a code-cache flush that would wait on its own lock (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_FLUSH_SELFSHARED") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_FLUSH_SELFSHARED", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_FLUSH_SELFSHARED") == "1" {
+            Text("While the 64-bit emulator compiles a block it holds its code lock, and it flushes its own freshly written code. After a burst of guest exceptions that flush could call back into the emulator, which then waited for the same lock on the same thread forever: the game freezes for good (from BCD 0.1.1014, found in Football Manager 27). With this on the callback returns instead, and the log shows [flush-selfshared] lines when it happened. Only helps a game that freezes permanently after many exceptions. Turn it off if the game crashes or behaves differently.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream PR #673 (Guillaume Demay): opt-in (build/wineserver/fd_ios.c)
+        Toggle("Wine server: check one summary word for waiting requests (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_BELL_L1", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" {
+            Text("Every pass of the Wine server's loop walked 256 words to find the threads that rang its request doorbell. With this on it reads one summary word first and only the groups that word names (from upstream pull request #673, not yet merged there). Saves a little server CPU time on every request; the requests are served the same way. Turn it off if the game hangs or stutters more.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream PR #676 (Guillaume Demay): opt-in (build/ntdll-unix/nsi_network_ios.c)
+        Toggle("Keep 32 network table results instead of 8", isOn: Binding(get: { bcd.value("env.MADEIRA_NSI_CACHE_SLOTS") == "32" }, set: { setBCDKey("env.MADEIRA_NSI_CACHE_SLOTS", $0 ? "32" : "") }))
+        if bcd.value("env.MADEIRA_NSI_CACHE_SLOTS") == "32" {
+            Text("A program that polls the network adapters (GetAdaptersAddresses) asks for five tables twice each, ten results, and the short-lived copy Madeira keeps held only eight, so every poll rebuilt some tables from iOS again (from upstream pull request #676, not yet merged there). With this on 32 results are kept. Lowers CPU load only in games or launchers that poll the network many times a second; nothing else changes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream PR #675 (Guillaume Demay): opt-in (build/win32u-unix/message_ios.c)
+        Toggle("Look up the desktop debug setting once, not on every window message", isOn: Binding(get: { bcd.value("env.MADEIRA_WINPROC_PROBE_CACHE") == "1" }, set: { setBCDKey("env.MADEIRA_WINPROC_PROBE_CACHE", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_WINPROC_PROBE_CACHE") == "1" {
+            Text("Each window message searched the whole environment for MADEIRA_DESKTOP, a debug setting. With this on each program looks once and remembers the answer (from upstream pull request #675, not yet merged there). A very small CPU saving in games that send many window messages; nothing else changes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD 0.1.1005 change: opt-in (build/ntdll-unix/virtual_ios.c)
+        Toggle("Read image headers safely when checking code pages (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" }, set: { setBCDKey("env.MADEIRA_IMG_EXEC_SAFE_READ", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_IMG_EXEC_SAFE_READ") == "1" {
+            Text("When Madeira checks whether an address belongs to a program's code, it reads that program's file headers; if the program was already unloaded, the read itself crashes the game. With this on, the headers are copied through the kernel, which fails cleanly instead (from BCD 0.1.1005; MiSide). Only helps a game that crashes right after it unloads a DLL or a mapped file. Slightly slower on that path. Turn it off if nothing changes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD 0.1.721 (willfaust/FEX PR #40): opt-in (tools/patch-fex-ios-section-skip.py)
+        Toggle("Skip code invalidation when data file views are unmapped (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_SECTION_SKIP", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_SECTION_SKIP") == "1" {
+            Text("Each time a game unmaps a file view, the 64-bit emulator takes its code-invalidation lock and walks every thread's code cache, even when that memory never held code. Games that stream assets through file views do this dozens of times a second. With this on, a view that never was executable is skipped (from BCD 0.1.721; RDR2, GTA V, Fallout 4 logs). May help stutter or hangs behind [fexlock] STUCK lines in 64-bit games; the log shows [iOS-xrem] via=section-data lines when it steps in. Turn it off if the game crashes or shows broken code behaviour.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD PR #73 (ceae1eb): opt-in (tools/patch-fex-ios-exec-recheck.py)
+        Toggle("Recheck executable mapped memory before failing (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_EXEC_RECHECK", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_EXEC_RECHECK") == "1" {
+            Text("When the 64-bit emulator is about to refuse code at an address it has no record of, it first asks Windows about that memory; if it is a committed, executable mapped view (not a guard page, not ordinary data), just that 4 KB page is accepted and the game goes on instead of crashing (from BCD; Turing Complete started with it). Only helps a game that crashes at launch or when code is generated at run time. The log shows [tc-exec-recheck] restored ... lines when it steps in. Turn it off if the game crashes or hangs.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream Madeira PR #615 (6cfcc82): opt-in (build/ntdll-unix/process_ios.c)
+        Toggle("Keep 64-bit games from turning off DEP (JIT pool, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_DEP_CALLER") == "1" }, set: { setBCDKey("env.MADEIRA_DEP_CALLER", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_DEP_CALLER") == "1" {
+            Text("Only a 32-bit program may change its DEP setting, as on Windows. Before, a 64-bit game that loaded a DLL without DEP support while any 32-bit program (a launcher or helper) was running turned DEP off for the whole session, and every 32-bit program's DLLs were then copied into the JIT pool, taking room the game's own code needs (from upstream Madeira: about 50 MB with Ubisoft Connect, and a lower frame rate). A [dep-caller] line in the log shows it stepped in. Turn it off if a game fails to start.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge upstream Madeira PR #609: opt-in (build/ntdll-unix/server_ios.c)
+        Toggle("Reuse slots of child programs that have ended (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" }, set: { setBCDKey("env.MADEIRA_PROC_SLOT_REUSE", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_PROC_SLOT_REUSE") == "1" {
+            Text("Madeira had room for 64 child programs per session in total, even after earlier ones ended, so a launcher that starts a helper now and then could no longer start the game or a crash handler after a while ([Wine child] proc-socket table FULL in the log). With this on, a slot is reused once its program has ended (from upstream Madeira). Turn it off if programs fail to start or the session freezes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge nofootprint-probe (WindowsiOS's ledger-exempt memory): opt-in, diagnostic only
+        Toggle("Test memory that does not count toward the limit (diagnostic)", isOn: Binding(get: { bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" }, set: { setBCDKey("env.MADEIRA_NOFOOTPRINT_PROBE", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_NOFOOTPRINT_PROBE") == "1" {
+            Text("At game start, while the debugger is attached, Madeira briefly takes 256 MB four different ways, writes to it and frees it, and logs ([nofp-probe]) whether iOS counted it toward the app's memory limit. Nothing else changes; start takes about a second longer. Send the log, then turn it off.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD 0.1.653: opt-in here (tools/patch-fex-ios-bcd653-optin.py)
+        Toggle("Emulator crash fixes from BCD 0.1.653 (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_BCD_FIXES", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_BCD_FIXES") == "1" {
+            Text("Three fixes from BCD for 64-bit games: helper programs a game starts (services.exe, cmd.exe and the like) no longer crash at once in the emulator; quitting a game no longer crashes in the emulator now and then (about 3 in 100 exits in BCD's logs); a thread that ends no longer leaves a stale pointer behind that a later error could crash on. A [fex-bcd-fixes] line in the log says it is on. Turn it off if the game hangs at start or on exit.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c cpu-spin)
+        Toggle("Keep one core busy so iOS raises the CPU speed (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_CPU_SPIN") == "1" }, set: { setBCDKey("env.MADEIRA_CPU_SPIN", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_CPU_SPIN") == "1" {
+            Text("One extra thread does nothing but spin while the game shows frames. The cores of a group share one speed, so a thread that is always busy may make iOS run the game's threads next to it faster. It burns a core's worth of battery and heat, and may do nothing or make the game slower; turn it off then. Read when the game starts ([cpu-spin] in the log).")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge: opt-in (build/ntdll-unix/thread_ios.c MADEIRA_THREAD_RT), God of War's thread names
+        Toggle("Run God of War's worker and render threads as real-time (experimental)", isOn: Binding(get: { !bcd.value("env.MADEIRA_THREAD_RT").isEmpty }, set: { setBCDKey("env.MADEIRA_THREAD_RT", $0 ? "TaskManager*;DxRenderThread*;dxmt-encode-thr*" : "") }))
+        if !bcd.value("env.MADEIRA_THREAD_RT").isEmpty {
+            Text("Gives the named threads the real-time scheduling audio threads get, ahead of everything else, to see whether iOS then runs them on the performance cores at full speed. Can stutter, break the sound or do nothing; turn it off if the game gets worse. Read when the game starts ([thread-qos] in the log).")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
