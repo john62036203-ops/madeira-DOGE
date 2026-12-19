@@ -10945,6 +10945,27 @@ static void mad_vis_retire(struct mad_device *d, obj_handle_t cb);
 static LONG g_perf_lock;
 static double g_perf_gpu_sum, g_perf_gpu_union, g_perf_last_end, g_perf_first_start, g_perf_wait_s;
 static LONG g_perf_cbs, g_perf_presents; static LONGLONG g_perf_t0;
+/* madeira-doge: gpu-timestamps = 1 (game cfg; default 0). TIMESTAMP queries read a clock that
+ * advances only while the GPU works: the nanoseconds of command-buffer GPU time completed so far
+ * (the union ml1108 logs as gpu_busy), not the CPU clock at EndQuery. FINAL FANTASY VII REMAKE
+ * (INTERmission, build 924, 2026-12-20 00:10): 57 ms of GPU work per frame at its fixed 1280x720
+ * scene, 12 fps, and its dynamic resolution never engaged -- a begin/end pair one frame apart
+ * measured the few ms the CPU took to record the frame. With this clock the same pair spans the
+ * GPU work that completed between the two recordings, which is the frame's GPU time once the
+ * GPU is the limit. Needs perf-log (on by default); a strictly increasing 1 ns per query keeps
+ * begin < end. Off: the CPU-clock stamps of mad_qpc_ns, as before. */
+static volatile LONG64 g_gts_busy_ns = 1000000000ll, g_gts_seq;
+static int mad_gts_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = mad_cfg_int_pe("gpu-timestamps", 0) ? 1 : 0;
+        if (on) d3d12_log("[madeira-d3d12] madeira-doge: gpu-timestamps = 1: TIMESTAMP queries count completed GPU work, not the CPU clock\n");
+    }
+    return on;
+}
+static UINT64 mad_gts_now(void) {
+    return (UINT64)InterlockedExchangeAdd64(&g_gts_busy_ns, 0) + (UINT64)InterlockedExchangeAdd64(&g_gts_seq, 1) + 1;
+}
 
 static void mad_perf_lock(void) { while (InterlockedCompareExchange(&g_perf_lock, 1, 0)) YieldProcessor(); }
 static void mad_perf_unlock(void) { InterlockedExchange(&g_perf_lock, 0); }
@@ -10964,7 +10985,7 @@ static void mad_perf_cb(obj_handle_t cb, double wait_s) {
         g_perf_gpu_sum += e0 - s0;
         if (!g_perf_first_start) g_perf_first_start = s0;
         if (s0 < g_perf_last_end) s0 = g_perf_last_end;
-        if (e0 > s0) g_perf_gpu_union += e0 - s0;
+        if (e0 > s0) { g_perf_gpu_union += e0 - s0; InterlockedExchangeAdd64(&g_gts_busy_ns, (LONG64)((e0 - s0) * 1e9)); }   /* madeira-doge: gpu-timestamps */
         if (t.end > g_perf_last_end) g_perf_last_end = t.end;
     }
     mad_perf_unlock();
@@ -14151,7 +14172,7 @@ static void STDMETHODCALLTYPE list_EndQuery(ID3D12GraphicsCommandList *This, ID3
     struct mad_cmd *c;
     if (heap && type == D3D12_QUERY_TYPE_TIMESTAMP) {   /* madeira-doge: see mad_qpc_ns */
         struct mad_queryheap *q = (struct mad_queryheap *)heap;
-        if (index < q->desc.Count) { EnterCriticalSection(&q->lock); q->results[index] = mad_qpc_ns(); LeaveCriticalSection(&q->lock); }
+        if (index < q->desc.Count) { EnterCriticalSection(&q->lock); q->results[index] = mad_gts_on() ? mad_gts_now() : mad_qpc_ns(); LeaveCriticalSection(&q->lock); }
         return;
     }
     if (!heap || !mad_query_is_occlusion(type)) return;
@@ -14191,7 +14212,7 @@ static void STDMETHODCALLTYPE list_ResolveQueryData(ID3D12GraphicsCommandList *T
                 /* madeira-doge: the stamps EndQuery recorded (mad_qpc_ns); a slot never
                  * ended gets the clock now, so a sloppy begin/end pair still orders. */
                 struct mad_queryheap *q = (struct mad_queryheap *)heap;
-                UINT64 now = mad_qpc_ns();
+                UINT64 now = mad_gts_on() ? mad_gts_now() : mad_qpc_ns();   /* madeira-doge: gpu-timestamps */
                 EnterCriticalSection(&q->lock);
                 for (i = 0; i < count; i++) {
                     UINT64 v = (start + i < q->desc.Count && q->results[start + i]) ? q->results[start + i] : now + i;
