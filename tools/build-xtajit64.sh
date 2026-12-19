@@ -175,6 +175,9 @@ python3 "$R/tools/patch-fex-ios-codelock-why.py" "$R/FEX"
 # code-invalidation lock (FF7 Remake, build 695: heap owner <-> lock owner). MADEIRA_FEX_HEAP_INVAL_DEFER=0 = the old wait.
 python3 "$R/tools/patch-fex-ios-heap-holder-inval.py" "$R/FEX/Source/Windows/Common/InvalidationTracker.cpp" \
     || echo "::warning::patch-fex-ios-heap-holder-inval.py did not apply (the heap-owner deadlock fix is not in this build)"
+# madeira-doge: a stuck-lock report names the place that took the lock (diagnostic only).
+python3 "$R/tools/patch-fex-ios-codelock-site.py" "$R/FEX" \
+    || echo "::warning::patch-fex-ios-codelock-site.py did not apply (stuck-lock reports stay untagged)"
 python3 "$R/tools/patch-fex-ios-callret-trust.py" "$R/FEX/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp"
 python3 "$R/tools/patch-fex-ios-ssa-bytes.py" "$R/FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp"
 python3 "$R/tools/patch-fex-ios-smc-read.py" "$R/FEX/Source/Windows/ARM64EC/Module.cpp"
