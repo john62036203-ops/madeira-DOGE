@@ -24222,14 +24222,21 @@ static void ios_pool_give( uint64_t off, size_t len ) { (void)off; (void)len; }
 static unsigned long long ios_pool_bytes, ios_pool_peak, ios_pool_takes, ios_pool_guarded, ios_pool_lost;
 #endif
 static int ios_swap_punch_defer( uint64_t off, size_t len );   /* ml1291, below */
+static int ios_swap_wire_gate_on(void);                        /* madeira-doge swap wire gate, below */
+static void ios_swap_wire_gate_take( const char *who );
+static void ios_swap_wire_gate_drop(void);
 static void ios_swap_give( uint64_t off, size_t len )
 {
     if (off & IOS_POOL_FLAG) { ios_pool_give( off & ~IOS_POOL_FLAG, len ); return; }
     if (ios_swap_punch_defer( off, len )) return;   /* ml1291: punched and freed off the virtual lock */
     struct fpunchhole ph;
+    int rc, gate = ios_swap_wire_gate_on();
     memset( &ph, 0, sizeof(ph) );
     ph.fp_offset = (off_t)off; ph.fp_length = (off_t)len;
-    if (fcntl( ios_swap_fd, F_PUNCHHOLE, &ph ))
+    if (gate) ios_swap_wire_gate_take( "a hole punch" );   /* madeira-doge swap wire gate */
+    rc = fcntl( ios_swap_fd, F_PUNCHHOLE, &ph );
+    if (gate) { int e = errno; ios_swap_wire_gate_drop(); errno = e; }
+    if (rc)
     {
         static int said;
         if (said++ < 8) dprintf( 2, "[swap] ml1077 F_PUNCHHOLE off=%llu len=%zu failed errno=%d (range not reused, ml1297)\n", (unsigned long long)off, len, errno );
@@ -24357,18 +24364,81 @@ static pthread_cond_t ios_swap_pq_cond = PTHREAD_COND_INITIALIZER;
 static int ios_swap_pq_state;   /* 0 not started, 1 running, -1 off */
 static unsigned long long ios_swap_pq_done, ios_swap_punch_slow, ios_swap_punch_max_ms;
 
+/* madeira-doge swap wire gate: a hole punch and a Metal residency-set commit
+ * never run at the same time. GPU buffers of default-swap-kb / upload-swap
+ * live on the swap file as no-copy Metal buffers, and the commit (winemetal's
+ * _MTLResidencySet_commit: commit + requestResidency) makes the kernel wire
+ * their pages, i.e. page them in from this file. Twice (FF7 Remake, build 926,
+ * logs 2026-12-20 18:59 and 23:33) the session stopped for good with the punch
+ * thread inside fcntl(F_PUNCHHOLE), the submitting thread inside the commit's
+ * IOKit trap and every thread that touched an absent swap page waiting, no
+ * page-in at all for over a minute: the two kernel paths waiting on each
+ * other. Neither needs the other to make progress, so they take turns.
+ * winemetal calls madeira_swap_wire_gate( 1 ) before the commit and ( 0 )
+ * after it (tools/patch-winemetal-wire-gate.py). env.MADEIRA_SWAP_WIRE_GATE=0
+ * turns it off. */
+static pthread_mutex_t ios_swap_wire_gate = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long long ios_swap_gate_waits, ios_swap_gate_max_ms;
+
+static int ios_swap_wire_gate_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_SWAP_WIRE_GATE" );
+        on = !(e && e[0] == '0');
+        dprintf( 2, "[swap] madeira-doge wire gate %s: hole punches and residency-set commits take turns (MADEIRA_SWAP_WIRE_GATE)\n",
+                 on ? "on" : "OFF" );
+    }
+    return on;
+}
+
+static void ios_swap_wire_gate_take( const char *who )
+{
+    uint64_t t0, ms;
+    if (!pthread_mutex_trylock( &ios_swap_wire_gate )) return;
+    t0 = ios_swap_now_ns();
+    pthread_mutex_lock( &ios_swap_wire_gate );
+    ms = (ios_swap_now_ns() - t0) / 1000000;
+    __atomic_fetch_add( &ios_swap_gate_waits, 1, __ATOMIC_RELAXED );
+    if (ms > ios_swap_gate_max_ms) ios_swap_gate_max_ms = ms;   /* under the gate */
+    if (ms >= 100)
+    {
+        static int said;
+        if (said++ < 16) dprintf( 2, "[swap] madeira-doge wire gate: %s waited %llu ms for the other side (%llu waits, max %llu ms)\n",
+                                  who, (unsigned long long)ms, ios_swap_gate_waits, ios_swap_gate_max_ms );
+    }
+}
+
+static void ios_swap_wire_gate_drop(void)
+{
+    pthread_mutex_unlock( &ios_swap_wire_gate );
+}
+
+void madeira_swap_wire_gate( int enter )
+{
+    if (!ios_swap_wire_gate_on()) return;
+    if (enter) ios_swap_wire_gate_take( "a residency-set commit" );
+    else ios_swap_wire_gate_drop();
+}
+
 static int ios_swap_punch_timed( uint64_t off, uint64_t len, const char *why )
 {
     struct fpunchhole ph;
-    uint64_t t0 = ios_swap_now_ns(), ms;
-    int rc;
+    uint64_t t0, ms;
+    int rc, err, gate = ios_swap_wire_gate_on();
     memset( &ph, 0, sizeof(ph) );
     ph.fp_offset = (off_t)off; ph.fp_length = (off_t)len;
-    if ((rc = fcntl( ios_swap_fd, F_PUNCHHOLE, &ph )))
+    if (gate) ios_swap_wire_gate_take( "a hole punch" );   /* madeira-doge swap wire gate */
+    t0 = ios_swap_now_ns();
+    rc = fcntl( ios_swap_fd, F_PUNCHHOLE, &ph );
+    err = errno;
+    if (gate) pthread_mutex_unlock( &ios_swap_wire_gate );
+    if (rc)
     {
         static int said;
         if (said++ < 8) dprintf( 2, "[swap] ml1291 F_PUNCHHOLE (%s) off=%llu len=%llu failed errno=%d\n",
-                                 why, (unsigned long long)off, (unsigned long long)len, errno );
+                                 why, (unsigned long long)off, (unsigned long long)len, err );
     }
     ms = (ios_swap_now_ns() - t0) / 1000000;
     if (ms > ios_swap_punch_max_ms) ios_swap_punch_max_ms = ms;

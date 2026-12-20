@@ -1460,6 +1460,13 @@ jobs:
           cp dxmt/src/winemetal/unix/winemetal_unix.c "$RUNNER_TEMP/winemetal_unix.pre-resset-lock.c"
           python3 tools/patch-winemetal-residency-lock.py || { echo "::warning::residency-set lock was not applied"; cp "$RUNNER_TEMP/winemetal_unix.pre-resset-lock.c" dxmt/src/winemetal/unix/winemetal_unix.c; }
 
+      # madeira-doge: a Metal residency-set commit and a swap-file hole punch
+      # take turns (build/ntdll-unix/virtual_ios.c holds the same gate around
+      # F_PUNCHHOLE). env.MADEIRA_SWAP_WIRE_GATE = 0 turns it off. After the
+      # residency-set lock, whose commit anchor it would otherwise split.
+      - name: Patch winemetal swap wire gate
+        run: python3 tools/patch-winemetal-wire-gate.py
+
       # WoW64's 32-bit Windows farm (app/Madeira/i386-windows), which upstream
       # builds from the pinned wine and DXMT (build/wine-i386) and does not
       # commit. Cached per wine/DXMT revision; a failure only leaves 32-bit
