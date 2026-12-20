@@ -4160,6 +4160,12 @@ struct LibraryDetailOptInToggles: View {
             Text("While the 64-bit emulator compiles a block it holds its code lock, and it flushes its own freshly written code. After a burst of guest exceptions that flush could call back into the emulator, which then waited for the same lock on the same thread forever: the game freezes for good (from BCD 0.1.1014, found in Football Manager 27). With this on the callback returns instead, and the log shows [flush-selfshared] lines when it happened. Only helps a game that freezes permanently after many exceptions. Turn it off if the game crashes or behaves differently.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        // madeira-doge (after BCD 0.1.1023's ReadFile experiment): opt-in (tools/patch-fex-ios-readfile-fast.py)
+        Toggle("File reads do not stop the translator (FEX, experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_FEX_READFILE_FAST") == "1" }, set: { setBCDKey("env.MADEIRA_FEX_READFILE_FAST", $0 ? "1" : "") }))
+        if bcd.value("env.MADEIRA_FEX_READFILE_FAST") == "1" {
+            Text("Before every file read of a 64-bit game, the x86 translator takes its two main locks to check whether the read would overwrite program code. That makes every other thread that wants to translate code wait, once per read; a game that streams a lot of data does this thousands of times a second. With this on, a read into memory that has never held writable code skips the locks. Reads into memory that has held such code are checked as before. Off: as before. Takes effect at the next game start; the log then has a [fex-readfile-fast] line.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         // madeira-doge upstream PR #673 (Guillaume Demay): opt-in (build/wineserver/fd_ios.c)
         Toggle("Wine server: check one summary word for waiting requests (experimental)", isOn: Binding(get: { bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" }, set: { setBCDKey("env.MADEIRA_SRV_BELL_L1", $0 ? "1" : "") }))
         if bcd.value("env.MADEIRA_SRV_BELL_L1") == "1" {
@@ -4248,6 +4254,18 @@ struct LibraryDetailOptInToggles: View {
         Toggle("Do not split the frame at visibility tests (Direct3D 11, experimental)", isOn: Binding(get: { let v = bcd.value("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH"); return !v.isEmpty && v != "0" }, set: { setBCDKey("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH", $0 ? "1" : ""); if $0 { setBCDKey("env.MADEIRA_D3D11_SRC", "1") } }))
         if !bcd.value("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH").isEmpty && bcd.value("env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH") != "0" {
             Text("Each time a Direct3D 11 game finishes a visibility test (occlusion query), the frame so far is sent to the GPU as its own piece. A game with many such tests ends up with many small pieces per frame, which costs processor and GPU time. With this on the tests no longer split the frame; their results can arrive a little later (from an upstream Madeira pull request that is not merged yet). Does nothing for a game without occlusion queries. Lives in the d3d11.dll built from DXMT's source, so turning it on also turns on env.MADEIRA_D3D11_SRC. Turn it off if objects pop in late, flicker or disappear.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD 0.1.1023: opt-in (madeira-d3d12 queue-wait-order)
+        Toggle("Keep the order when one GPU queue waits for another (Direct3D 12, experimental)", isOn: Binding(get: { bcd.value("queue-wait-order") == "1" }, set: { setBCDKey("queue-wait-order", $0 ? "1" : "") }))
+        if bcd.value("queue-wait-order") == "1" {
+            Text("A Direct3D 12 game can tell one GPU queue to wait for another queue's work and then report \"done\" right away. Madeira could report that \"done\" while the other queue's work was still running on the GPU, so the game might reuse data the GPU was still reading (possible flicker, wrong frames or a crash). With this on, the report waits for that work too. It can add a small wait per frame. Off: as before. Takes effect at the next game start.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // madeira-doge BCD 0.1.1023: opt-in (tools/patch-winemetal-residency-lock.py)
+        Toggle("One at a time for GPU memory list changes (Direct3D 12, experimental)", isOn: Binding(get: { let v = bcd.value("env.MADEIRA_RESSET_LOCK"); return !v.isEmpty && v != "0" }, set: { setBCDKey("env.MADEIRA_RESSET_LOCK", $0 ? "1" : "") }))
+        if !bcd.value("env.MADEIRA_RESSET_LOCK").isEmpty && bcd.value("env.MADEIRA_RESSET_LOCK") != "0" {
+            Text("Madeira keeps a list of the textures and buffers the GPU must keep ready, and several game threads change that list at the same moment. Metal does not allow that, and it can crash inside the graphics driver. With this on the changes happen one at a time. While a large update of the list is running, other threads wait for it, which can cause a short pause. Off: as before. Takes effect at the next game start.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

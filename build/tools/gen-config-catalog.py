@@ -162,6 +162,18 @@ OVERLAY = {
                 "note": "madeira-doge (BCD). 1: Direct3D 12 placement heaps are made with MTLHazardTrackingModeUntracked; the "
                         "runtime's encoder fences (fence-chain = 1) order the work. 0: tracked, as before. Logged as "
                         "[heap-untracked]. Read once per game start."},
+    "queue-wait-order": {"category": "Direct3D 12", "title": "Signal after a cross-queue Wait keeps GPU order",
+                "kind": "bool", "default": "0", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
+                "note": "madeira-doge (BCD 0.1.1023, where it is always on). 1: after Queue::Wait(F, v) returns before F has "
+                        "completed on the GPU, the queue's next async Signal waits for the committed Metal batch the Wait depended "
+                        "on, not for the queue's own older batch. 0: as before. Logged as queue-wait-order (first 4 times). Read "
+                        "once per game start."},
+    "env.MADEIRA_RESSET_LOCK": {"category": "Direct3D 12", "title": "Serialise MTLResidencySet calls",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-winemetal-residency-lock.py"],
+                "note": "madeira-doge (BCD 0.1.1023, where it is always on). Non-empty and not 0: addAllocation, removeAllocation, "
+                        "commit + requestResidency and addResidencySet run under one lock, since Metal does not allow them "
+                        "concurrently on one set. Unset or 0: no lock, as before. A long commit then holds up the other threads. "
+                        "Read once; logged as MADEIRA_RESSET_LOCK=1."},
     "sampler-max-aniso": {"category": "Direct3D 12", "title": "Cap anisotropic filtering",
                 "kind": "int", "default": "0", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
                 "note": "madeira-doge (willfaust/Madeira PR #632, ee3fb0b). N (1..16) caps maxAnisotropy of every anisotropic Metal "
@@ -392,6 +404,13 @@ OVERLAY = {
                         "flush and dirty callbacks return when the calling thread already holds CodeInvalidationMutex shared or is in "
                         "a nested compile; a flush of FEX's own JIT buffer after a nested guest fault otherwise waits on itself "
                         "forever (a permanent freeze). Logged as [flush-selfshared]. Anything else: as before. Read when each program starts."},
+    "env.MADEIRA_FEX_READFILE_FAST": {"category": "x86 emulation (FEX)", "title": "File reads into plain data skip the code locks",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-fex-ios-readfile-fast.py"],
+                "note": "madeira-doge (the no-history half of BCD 0.1.1023's build-only ReadFile experiment). 1 (exactly): the 64-bit "
+                        "emulator's hook before NtReadFile returns without ThreadCreationMutex and CodeInvalidationMutex when no part of "
+                        "the buffer was ever in the writable-code list (a never-cleared summary, one bit per 64 KB). Other buffers, and "
+                        "reads over 16 MB, take the locked check as before. Logged as [fex-readfile-fast]. Anything else: as before. "
+                        "Read when each program starts."},
     "env.MADEIRA_SRV_BELL_L1": {"category": "Wine server", "title": "Request doorbell: read a one-word summary first",
                 "kind": "bool", "default": "0", "sources": ["build/wineserver/fd_ios.c", "app/Madeira/WineProcessBridge.m"],
                 "note": "madeira-doge (willfaust/Madeira pull request #673; always on there). 1: a pass of the server loop reads one "

@@ -1452,6 +1452,14 @@ jobs:
           cp dxmt/src/winemetal/unix/winemetal_unix.c "$RUNNER_TEMP/winemetal_unix.pre-pso-warm.c"
           python3 tools/patch-winemetal-pso-warm.py || { echo "::warning::pso-warm was not applied"; cp "$RUNNER_TEMP/winemetal_unix.pre-pso-warm.c" dxmt/src/winemetal/unix/winemetal_unix.c; }
 
+      # madeira-doge (after BCD 0.1.1023), opt-in and off by default:
+      # env.MADEIRA_RESSET_LOCK = 1 runs the MTLResidencySet calls under one
+      # lock. A moved anchor only leaves the switch without effect.
+      - name: Patch winemetal residency-set lock
+        run: |
+          cp dxmt/src/winemetal/unix/winemetal_unix.c "$RUNNER_TEMP/winemetal_unix.pre-resset-lock.c"
+          python3 tools/patch-winemetal-residency-lock.py || { echo "::warning::residency-set lock was not applied"; cp "$RUNNER_TEMP/winemetal_unix.pre-resset-lock.c" dxmt/src/winemetal/unix/winemetal_unix.c; }
+
       # WoW64's 32-bit Windows farm (app/Madeira/i386-windows), which upstream
       # builds from the pinned wine and DXMT (build/wine-i386) and does not
       # commit. Cached per wine/DXMT revision; a failure only leaves 32-bit
