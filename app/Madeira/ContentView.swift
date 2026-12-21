@@ -4423,6 +4423,25 @@ final class TouchControlsModel: ObservableObject {
         if topBar, CGRect(x: bounds.midX - barW / 2 - 10, y: 0,
                           width: barW + 20, height: 68).contains(p) { return true }
         guard visible else { return false }
+        // madeira-doge portrait pad v3: a portrait session draws the controls in the bottom
+        // part of the screen (PortraitPad), so that is where they are touched. Until
+        // 2026-12-21 this tested the landscape places, which lie somewhere else on a tall
+        // screen: a button could be dead while a touch beside it was taken.
+        if !editing, PortraitPad.active(bounds.size) {
+            let pad = CGSize(width: bounds.width, height: bounds.height * PortraitPad.fraction)
+            let q = CGPoint(x: p.x - bounds.minX, y: p.y - bounds.minY - (bounds.height - pad.height))
+            guard q.y >= 0 else { return false }
+            if controls.contains(where: { $0.action.padName == "Look" }) { return true }   // the look area is the pad
+            let placed = PortraitPad.arrangement(controls, pad: pad)
+            for c in controls {
+                guard let at = placed.at[c.id] else { continue }
+                let z = Self.size(c)
+                let halfW: CGFloat = z.width * placed.scale / 2 + 6
+                let halfH: CGFloat = z.height * placed.scale / 2 + 6
+                if abs(q.x - at.x) <= halfW && abs(q.y - at.y) <= halfH { return true }
+            }
+            return false
+        }
         // madeira-doge game layouts: a look area takes the whole screen (it sits under every other control).
         if controls.contains(where: { $0.action.padName == "Look" }) { return true }
         for c in controls {
@@ -4544,6 +4563,95 @@ enum PortraitPad {
     static func active(_ size: CGSize) -> Bool {
         size.width < size.height && LibraryModel.shared.current != nil && TouchControlsModel.shared.visible
     }
+    /// madeira-doge portrait pad v3 (2026-12-21): where each control is and at what
+    /// fraction of its size, for the drawing (TouchControlsOverlay.controls) and for
+    /// the touch test (TouchControlsModel.hitsInteractive) alike.
+    static func arrangement(_ controls: [TouchControl], pad: CGSize) -> (scale: CGFloat, at: [UUID: CGPoint]) {
+        if let g = gameLayout(controls, pad: pad) { return g }
+        return (scale, positions(controls, pad: pad))
+    }
+
+    /// A game layout (one with a look area: God of War, FINAL FANTASY VII REMAKE,
+    /// copies of them) is four corner groups drawn for thumbs, with buttons of very
+    /// different sizes, and the controller arrangement below put the big ones over
+    /// their neighbours (FF7 Remake on a 440 pt wide phone: 攻擊 over 特殊 and 指令,
+    /// the shortcut row over 隊友2; owner's report 2026-12-21). Here each control
+    /// keeps its distance from its own corner of the landscape layout, times one
+    /// scale for all of them: the largest, up to `scale`, at which no two groups
+    /// touch. The two upper groups then come down to sit just above the lower ones,
+    /// in reach of the thumbs. nil without a look area, or when nothing fits at 0.6.
+    static func gameLayout(_ controls: [TouchControl], pad: CGSize) -> (scale: CGFloat, at: [UUID: CGPoint])? {
+        guard pad.width > 0, pad.height > 0,
+              controls.contains(where: { $0.action.padName == "Look" }) else { return nil }
+        let idx = controls.indices.filter { controls[$0].action.padName != "Look" }
+        guard !idx.isEmpty else { return nil }
+        // The layout is normalised to the landscape screen this portrait one rotates to.
+        let wl = pad.height / fraction, hl = pad.width
+        let z = controls.map { TouchControlsModel.size($0) }
+        let x = controls.map { CGFloat($0.nx) * wl }
+        let y = controls.map { CGFloat($0.ny) * hl }
+        let onLeft = x.map { $0 < wl / 2 }
+        let onTop = y.map { $0 < hl / 2 }
+        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for i in idx {
+            let hw: CGFloat = z[i].width / 2, hh: CGFloat = z[i].height / 2
+            minX = min(minX, x[i] - hw); maxX = max(maxX, x[i] + hw)
+            minY = min(minY, y[i] - hh); maxY = max(maxY, y[i] + hh)
+        }
+        let mx: CGFloat = 12, topM: CGFloat = 8, bottomM: CGFloat = 36, rowGap: CGFloat = 28
+        var k = scale
+        while k >= 0.6 {
+            var p = [CGPoint](repeating: .zero, count: controls.count)
+            for i in idx {
+                let fromLeft: CGFloat = mx + (x[i] - minX) * k
+                let fromRight: CGFloat = pad.width - mx - (maxX - x[i]) * k
+                let fromTop: CGFloat = topM + (y[i] - minY) * k
+                let fromBottom: CGFloat = pad.height - bottomM - (maxY - y[i]) * k
+                p[i] = CGPoint(x: onLeft[i] ? fromLeft : fromRight, y: onTop[i] ? fromTop : fromBottom)
+            }
+            // The upper groups come down to the lower ones: one shift for both sides, so a row stays a row.
+            var shift = CGFloat.greatestFiniteMagnitude
+            for left in [true, false] {
+                var upperEnd = -CGFloat.greatestFiniteMagnitude, lowerStart = CGFloat.greatestFiniteMagnitude
+                var hasUpper = false, hasLower = false
+                for i in idx where onLeft[i] == left {
+                    let half: CGFloat = z[i].height * k / 2
+                    if onTop[i] { hasUpper = true; upperEnd = max(upperEnd, p[i].y + half) }
+                    else { hasLower = true; lowerStart = min(lowerStart, p[i].y - half) }
+                }
+                if hasUpper && hasLower { shift = min(shift, max(lowerStart - upperEnd - rowGap, 0)) }
+            }
+            if shift > 0 && shift < CGFloat.greatestFiniteMagnitude {
+                for i in idx where onTop[i] { p[i].y += shift }
+            }
+            var fits = true
+            for (n, i) in idx.enumerated() where fits {
+                let q: CGPoint = p[i]
+                let w: CGFloat = z[i].width * k / 2
+                let h: CGFloat = z[i].height * k / 2
+                if q.x - w < 0 || q.x + w > pad.width { fits = false; break }
+                if q.y - h < 0 || q.y + h > pad.height { fits = false; break }
+                for j in idx[(n + 1)...] {
+                    // Inside one group the distances are the landscape layout's own.
+                    if onLeft[i] == onLeft[j] && onTop[i] == onTop[j] { continue }
+                    let needX: CGFloat = (z[i].width + z[j].width) * k / 2 + gap
+                    let needY: CGFloat = (z[i].height + z[j].height) * k / 2 + gap
+                    let dx: CGFloat = abs(q.x - p[j].x)
+                    let dy: CGFloat = abs(q.y - p[j].y)
+                    if dx < needX && dy < needY { fits = false; break }
+                }
+            }
+            if fits {
+                var out: [UUID: CGPoint] = [:]
+                for i in idx { out[controls[i].id] = p[i] }
+                return (k, out)
+            }
+            k -= 0.02
+        }
+        return nil
+    }
+
     /// Centres in the bottom area (pad-local points), nudged apart where two
     /// controls would overlap.
     static func positions(_ controls: [TouchControl], pad: CGSize) -> [UUID: CGPoint] {
@@ -4723,9 +4831,10 @@ struct TouchControlsOverlay: View {
         // madeira-doge portrait pad: the controls in the bottom part of a portrait session (the editor keeps the full screen)
         let portrait = session && !m.editing && screen.width < screen.height
         let pad = CGSize(width: screen.width, height: portrait ? screen.height * PortraitPad.fraction : screen.height)
-        let at = portrait ? PortraitPad.positions(m.controls, pad: pad) : [:]
+        // madeira-doge portrait pad v3: one arrangement (places and scale) for the drawing and the touch test
+        let placed = portrait ? PortraitPad.arrangement(m.controls, pad: pad) : (scale: CGFloat(1), at: [UUID: CGPoint]())
         let buttons = ForEach(m.controls) { c in
-            TouchControlButton(control: c, screen: pad, scale: portrait ? PortraitPad.scale : 1, at: at[c.id])
+            TouchControlButton(control: c, screen: pad, scale: placed.scale, at: placed.at[c.id])
         }
         if #available(iOS 26.0, *) {
             // madeira-doge: the container composites every glass face as one layer,

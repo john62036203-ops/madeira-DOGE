@@ -68,6 +68,23 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           clang --version
 
+      # madeira-doge: xcodebuild compiles the app's Swift at the very end, about
+      # 50 minutes in. A syntax error shows here in seconds instead. Parse only
+      # (no SDK, no type checking) and advisory: it never fails the build.
+      - name: Swift syntax check (app, advisory)
+        shell: bash
+        run: |
+          set +e
+          xcrun swiftc -parse app/Madeira/*.swift 2> swift-parse.log
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            grep -E "error:" swift-parse.log | head -20 | while IFS= read -r l; do echo "::warning::swift parse: $l"; done
+            echo "::warning::swift parse exited $rc (advisory; xcodebuild decides)"
+          else
+            echo "swift parse: ok"
+          fi
+          exit 0
+
       - name: Check generated settings catalog
         shell: bash
         run: |
