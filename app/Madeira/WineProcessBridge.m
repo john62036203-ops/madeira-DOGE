@@ -1927,9 +1927,14 @@ static void *wine_process_thread(void *arg) {
              * at the FEX-2612 module (the cross-link pass keeps names that resolve). */
             {
                 const char *fexNew = getenv("MADEIRA_FEX_2612");
+                // The disk-cache switch selects the experimental FEX-2612 DLL
+                // for this session only. Unset/0 retains the previous FEX choice.
+                const char *fexCache = getenv("MADEIRA_FEX_DISKCACHE");
+                BOOL wantsFexCache = fexCache && strcmp(fexCache, "1") == 0;
+                BOOL wantsFexNew = (fexNew && fexNew[0] == '1') || wantsFexCache;
                 NSString *fexDir = [bundlePath stringByAppendingPathComponent:@"arm64ec-windows"];
                 NSArray *fexDirs = @[ sys32Dir, [prefix stringByAppendingPathComponent:@"drive_c/windows/sysx64"] ];
-                if (!(fexNew && fexNew[0] == '1')) {
+                if (!wantsFexNew) {
                     for (NSString *dir in fexDirs) {
                         NSString *dst = [dir stringByAppendingPathComponent:@"xtajit64.dll"];
                         NSString *cur = [fm destinationOfSymbolicLinkAtPath:dst error:nil];
@@ -1940,7 +1945,7 @@ static void *wine_process_thread(void *arg) {
                         }
                     }
                 }
-                if (fexNew && fexNew[0] == '1') {
+                if (wantsFexNew) {
                     NSString *newDll = [fexDir stringByAppendingPathComponent:@"xtajit64-fex2612.dll"];
                     if ([fm fileExistsAtPath:newDll]) {
                         for (NSString *dir in fexDirs) {
@@ -1948,9 +1953,9 @@ static void *wine_process_thread(void *arg) {
                             [fm removeItemAtPath:dst error:nil];
                             [fm createSymbolicLinkAtPath:dst withDestinationPath:newDll error:nil];
                         }
-                        dprintf(STDERR_FILENO, "[WineProc] madeira-doge MADEIRA_FEX_2612=1: xtajit64.dll -> xtajit64-fex2612.dll\n");
+                        dprintf(STDERR_FILENO, "[WineProc] madeira-doge FEX-2612 selected (disk-cache=%d): xtajit64.dll -> xtajit64-fex2612.dll\n", wantsFexCache);
                     } else {
-                        dprintf(STDERR_FILENO, "[WineProc] madeira-doge MADEIRA_FEX_2612=1 but this build has no xtajit64-fex2612.dll -- the regular FEX runs\n");
+                        dprintf(STDERR_FILENO, "[WineProc] madeira-doge FEX-2612 requested (disk-cache=%d) but this build has no xtajit64-fex2612.dll -- the regular FEX runs\n", wantsFexCache);
                     }
                 }
             }

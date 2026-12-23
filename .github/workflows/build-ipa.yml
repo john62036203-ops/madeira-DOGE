@@ -2141,6 +2141,13 @@ jobs:
         run: |
           IPA="build-out/Madeira-0.1.${{ github.run_number }}-unsigned.ipa"
           [ -f "$IPA" ] || { echo "::error::$IPA missing; nothing published"; exit 1; }
+          # An update that advertises the opt-in disk-cache feature must contain
+          # the newly built FEX-2612 DLL; do not replace the last working release
+          # with an IPA whose optional build silently failed.
+          unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\.app/arm64ec-windows/xtajit64-fex2612\.dll$' >/dev/null || {
+            echo "::error::FEX-2612 disk-cache module missing; preserved the previous release"
+            exit 1
+          }
           # errors go to annotations: this fork's Actions logs are not readable from the
           # sessions that start these runs, the check-runs annotations are
           # SideStore's install?url= takes the bundle identifier the downloaded IPA must

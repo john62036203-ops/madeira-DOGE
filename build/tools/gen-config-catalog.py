@@ -301,6 +301,13 @@ OVERLAY = {
                 "note": "madeira-doge. 1 or 2: DXMT's command queue waits for frame N-1 (or N-2) after presenting frame N, "
                         "instead of N-3, at every Present: less delay between the game (and its sound) and the picture when "
                         "the GPU is the limit. Source-built d3d11 only (env.MADEIRA_D3D11_SRC = 1). Logged as [max-latency]."},
+    "env.MADEIRA_FEX_DISKCACHE": {"category": "x86 emulation (FEX)", "title": "Experimental FEX disk code cache",
+                "kind": "bool", "default": "0", "sources": ["app/Madeira/WineProcessBridge.m", "tools/patch-fex-ios-diskcache.py"],
+                "note": "madeira-doge: 1 exactly selects the FEX-2612 backend and enables experimental persistent ARM64 "
+                        "translation caching for file-backed guest code (256 MiB per database). No anonymous-code cache, "
+                        "memory LRU or stale-directory deletion. May reduce repeat-run JIT stalls; does not remove JIT "
+                        "or guarantee higher FPS. Off by default; restart the game after toggling. Check [fex-diskcache] "
+                        "lines to verify cache hits. Requires xtajit64-fex2612.dll."},
     "env.MADEIRA_FEX_ALIAS_GRANULES": {"category": "x86 emulation (FEX)", "title": "x64 to ARM64EC call targets by one table probe",
                 "kind": "bool", "default": "0", "sources": ["tools/patch-fex-ios-alias-granules.py"],
                 "note": "madeira-doge (Playport fex 0071, the alias item of MADEIRA_FEX_BATCH2). 1 exactly: ExitFunctionEC and "

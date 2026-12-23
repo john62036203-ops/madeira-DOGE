@@ -29,6 +29,8 @@ FEX_TAG=FEX-2612
 FEX_TAG_COMMIT=76adaa0f69d5534cd4d6978983d3a165ae39242c
 RPMALLOC_COMMIT=812c2b9cf4310ffacf14e6b64066e78ab0c394b5   # willfaust/rpmalloc ios-madeira (as Madeira's FEX pins)
 
+rm -f "$OUT"
+
 echo "=== FEX-2612 source ==="
 if [ ! -d "$S/.git" ] || [ "$(git -C "$S" rev-parse HEAD 2>/dev/null)" != "$FEX_TAG_COMMIT" ]; then
     rm -rf "$S"
@@ -110,6 +112,11 @@ echo "  $applied applied; skipped (anchors moved in FEX-2612):${skipped:- none}"
 echo "  not applied by design: avx (in the patch), code-max (in the patch), trace-tail (diagnostic),"
 echo "  ec-* / callret-lean / callret-elide / ec-callret-pop / alias-granules / bcd653 (anchors gone in FEX-2612)"
 
+# This overlay is required for safe iOS disk-cache reads/writes. A moved
+# anchor must fail this optional DLL build rather than ship an unsafe cache.
+python3 "$R/tools/patch-fex-ios-diskcache.py" "$S"
+python3 "$R/tests/host/check-fex-diskcache.py" --fex-source "$S"
+
 echo "=== configure + build (arm64ecfex only) ==="
 cmake -S "$S" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$S/Data/CMake/toolchain_mingw.cmake" \
@@ -136,5 +143,9 @@ if [ -f "$REG" ]; then
         exit 1
     fi
 fi
+LC_ALL=C grep -aFq '[fex-diskcache] requested' "$B/Bin/libarm64ecfex.dll" || {
+    echo "::error::FEX-2612 DLL lacks the disk-cache overlay marker"
+    exit 1
+}
 cp "$B/Bin/libarm64ecfex.dll" "$OUT"
 echo "::notice::xtajit64-fex2612.dll built from $FEX_TAG + Madeira iOS changes ($applied overlays${skipped:+, skipped:$skipped}); used only with env.MADEIRA_FEX_2612 = 1"
