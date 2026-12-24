@@ -2641,6 +2641,7 @@ struct LibraryView: View {
     @AppStorage("madeiraLibraryCollapsedGroups") private var collapsedGroups = ""
     // Collapsed state of the Other games section (MADEIRA_LIBRARY_COLLAPSE=0: no collapsing).
     @AppStorage("madeiraLibraryHideOthers") private var hideOthers = false
+    @AppStorage(DockLayoutFix.key) private var dockLayoutFix = false
     // The sections follow the Steam section's games and sign-in (SteamGames.swift).
     @ObservedObject private var steamGames = SteamGamesModel.shared
     @ObservedObject private var steamLibrary = SteamOwnedLibrary.shared
@@ -2828,6 +2829,15 @@ struct LibraryView: View {
             }
             if settingsShow("desktop", "virtual desktop", "Steam", "Dock", "start games") {
                 NoDesktopSettings()
+            }
+            if settingsShow("Dock", "layout", "rotation", "orientation", "touch controls", "experimental") {
+                Section {
+                    Toggle("Dock layout fixes (experimental)", isOn: $dockLayoutFix)
+                } header: {
+                    Text("Dock")
+                } footer: {
+                    Text("Wait for the game surface and controls to settle at launch, and keep the loading screen visible during rotation. Off by default. Applies to the next game launch.")
+                }
             }
             if settingsShow(".NET", "Mono", "Wine Mono", "framework", "download") { WineMonoSettingsSection() }
             // madeira-doge: app updates (a newer IPA through SideStore) and update packs
@@ -4992,6 +5002,7 @@ struct LibraryHUD: View {
     /// madeira-bcd (ml2100): the running game's controller API for its next start.
     @State private var padMode = "xinput"
     @State private var launchVisible = false
+    @AppStorage(DockLayoutFix.key) private var dockLayoutFix = false
     /// The Session menu's Controller binds page (keyboard-and-mouse mode).
     @State private var bindsPage = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4999,15 +5010,16 @@ struct LibraryHUD: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 if model.launching, let entry = model.activeEntry {
+                    if dockLayoutFix { Color.black.ignoresSafeArea() }
                     launchBackdrop(entry).overlay(.black.opacity(0.65)).ignoresSafeArea()
-                        .opacity(launchVisible ? 1 : 0)
+                        .opacity(dockLayoutFix || launchVisible ? 1 : 0)
                     launchView(entry, geometry: geo)
-                        .opacity(launchVisible ? 1 : 0)
-                        .scaleEffect(launchVisible || reduceMotion ? 1 : 0.96)
+                        .opacity(dockLayoutFix || launchVisible ? 1 : 0)
+                        .scaleEffect(dockLayoutFix || launchVisible || reduceMotion ? 1 : 0.96)
                 }
                 if !model.launching && model.performance { LibraryFloatingItem(isMenu: false, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.liveLogs && !model.launching { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, Self.topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
-                if !model.sessionMessage.isEmpty { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
+                if !model.sessionMessage.isEmpty && !(dockLayoutFix && model.launching && model.activeEntry != nil && model.sessionMessage == "Starting…") { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
                 if !model.launching { LibraryFloatingItem(isMenu: true, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.menu {
                     Color.black.opacity(0.5).ignoresSafeArea().onTapGesture { model.menu = false }.transition(.opacity)
@@ -5023,7 +5035,8 @@ struct LibraryHUD: View {
             }
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85), value: model.menu)
             .onAppear {
-                withAnimation(.easeOut(duration: reduceMotion ? 0.15 : 0.35)) { launchVisible = true }
+                if dockLayoutFix { launchVisible = true }
+                else { withAnimation(.easeOut(duration: reduceMotion ? 0.15 : 0.35)) { launchVisible = true } }
             }
             .preferredColorScheme(.dark)
         }.ignoresSafeArea()
