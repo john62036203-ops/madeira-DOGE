@@ -6,7 +6,7 @@ on:
       runner:
         description: "Runner label (macos-15 = Apple silicon; macos-15-intel when arm64 runners are not available)"
         required: false
-        default: macos-15
+        default: macos-15-intel
       publish-release:
         description: "madeira-doge: also publish the IPA as a public release build-N (Settings > Updates installs it through SideStore)"
         type: boolean
@@ -17,7 +17,7 @@ on:
         required: false
         default: ""
   push:
-    branches: [test/arm929-15d3960]
+    branches: [test/intel929-15d3960]
     paths: [".github/workflows/build-ipa.yml"]
 
 # A push and a manual dispatch seconds apart used to start two parallel
@@ -25,7 +25,7 @@ on:
 # branch no longer cancels a run on another (plan-a vs. port-upstream-1,
 # 2026-10-18: four runs cancelled in an hour).
 concurrency:
-  group: build-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
+  group: build-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-15-intel' }}
   cancel-in-progress: true
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
     # madeira-bcd: runs only in the owner's repository; a fork's run is skipped.
     # madeira-doge: and in this fork.
     if: github.repository == 'bahacan16/madeira-bcd' || github.repository_owner == 'john62036203-ops'
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     # contents: write only so the token can see DRAFT releases, which is where
     # the Metal Shader Converter installer is kept (drafts are not public).
     # Nothing in this job creates, edits or pushes anything, except the
