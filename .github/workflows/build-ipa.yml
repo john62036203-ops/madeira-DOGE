@@ -218,7 +218,7 @@ jobs:
           "$PROBE/host"
           printf 'int madeira_probe(void) { return 0; }\n' > "$PROBE/pe.c"
           "$MINGW/arm64ec-w64-mingw32-clang" -c "$PROBE/pe.c" -o "$PROBE/pe.obj"
-          "$LLD_BIN/lld-link" /dll /noentry "/out:$PROBE/pe.dll" "$PROBE/pe.obj"
+          "$LLD_BIN/lld-link" /machine:arm64ec /dll /noentry "/out:$PROBE/pe.dll" "$PROBE/pe.obj"
           printf 'LIBRARY probe.dll\nEXPORTS\n madeira_probe\n' > "$PROBE/pe.def"
           if [ "$(uname -m)" = x86_64 ]; then
             "$LLD_BIN/llvm-dlltool" -m arm64ec -d "$PROBE/pe.def" -l "$PROBE/probe.lib"
