@@ -13,7 +13,10 @@ at once; DXMT's own builder (_MTLDevice_newRenderPipelineState, its VD variant,
 _MTLDevice_newComputePipelineState: the descriptor the first draw will build)
 runs on one of N serial utility-QoS queues and the pipeline is released at
 once. Only the compile is kept, in Metal's cache, so the first draw finds it;
-memory stays as lazy creation left it. [pso-warm] lines count compiled ones,
+memory stays as lazy creation left it. DOGE bounds in-flight requests to
+16 per worker (maximum 64 total) before copying or retaining objects. When
+full, the ordinary lazy first-draw path remains and the next request may
+warm again. [pso-warm] lines count compiled ones,
 ones already in the cache and the backlog. Without pso-warm, or in remote mode,
 op 44 answers 0 and madeira-d3d12 turns the warm-up off. The i386 entry does
 not forward op 44 (it carries pointers). Native only. Ops 8 and 9 belong to
@@ -36,6 +39,23 @@ HELPERS = r'''/* madeira-bcd: pipeline cache warm-up (tools/patch-winemetal-pso-
 static dispatch_queue_t madeira_pso_warm_q[4];
 static unsigned madeira_pso_warm_nq;
 static _Atomic unsigned madeira_pso_warm_rr;
+static _Atomic unsigned madeira_pso_warm_pending;
+static _Atomic unsigned madeira_pso_warm_skipped;
+
+/* Admission is nonblocking; the normal lazy compiler remains authoritative.
+ * Count running and queued requests, including allocation in progress. */
+static int madeira_pso_warm_try_reserve(unsigned limit) {
+  unsigned n = atomic_load_explicit(&madeira_pso_warm_pending, memory_order_relaxed);
+  while (n < limit) {
+    if (atomic_compare_exchange_weak_explicit(&madeira_pso_warm_pending, &n, n + 1,
+                                              memory_order_relaxed, memory_order_relaxed))
+      return 1;
+  }
+  return 0;
+}
+static void madeira_pso_warm_release_slot(void) {
+  atomic_fetch_sub_explicit(&madeira_pso_warm_pending, 1, memory_order_relaxed);
+}
 static _Atomic long madeira_pso_warm_sent, madeira_pso_warm_done, madeira_pso_warm_hits, madeira_pso_warm_failed;
 static _Atomic uint64_t madeira_pso_warm_ns_compiled, madeira_pso_warm_ns_hits, madeira_pso_warm_said_ns;
 
@@ -88,8 +108,22 @@ static uint32_t madeira_pso_warm_submit(obj_handle_t device, const void *info, c
   unsigned char *copy;
   uintptr_t f0, f1 = 0;
   if (!device || !info || kind > 2 || (kind == 1 && !vd)) return 0;
+  /* The game may create thousands of PSOs during loading. Retaining every
+   * function and device in an unbounded dispatch queue hurts 8 GB phones. */
+  if (!madeira_pso_warm_try_reserve(16u * madeira_pso_warm_nq)) {
+    unsigned skipped = atomic_fetch_add_explicit(&madeira_pso_warm_skipped, 1, memory_order_relaxed) + 1;
+    if (skipped == 1 || (skipped & (skipped - 1u)) == 0)
+      fprintf(stderr, "[pso-warm] backlog capped at %u; %u deferred to ordinary lazy compile\n",
+              16u * madeira_pso_warm_nq, skipped);
+    /* Nonzero keeps the existing PE-side feature enabled; only this
+     * speculative warm-up is dropped. It will still compile when drawn. */
+    return 2;
+  }
   copy = malloc(isz + vsz);
-  if (!copy) return 0;
+  if (!copy) {
+    madeira_pso_warm_release_slot();
+    return 0;
+  }
   memcpy(copy, info, isz);
   if (vsz) memcpy(copy + isz, vd, vsz);
   if (kind == 2)
@@ -134,6 +168,7 @@ static uint32_t madeira_pso_warm_submit(obj_handle_t device, const void *info, c
       if (f1) [(id)f1 release];
       [(id)device release];
       free(copy);
+      madeira_pso_warm_release_slot();
     }
   });
   return 1;
