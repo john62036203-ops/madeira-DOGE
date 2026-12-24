@@ -197,13 +197,14 @@ jobs:
               fi
               LLD_BIN="$RUNNER_TEMP/madeira-pe-tools"
               mkdir -p "$LLD_BIN"
-              for tool in lld ld.lld lld-link llvm-dlltool llvm-lib llvm-rc llvm-windres; do
+              for tool in lld ld.lld lld-link llvm-dlltool llvm-lib llvm-rc llvm-windres llvm-objcopy llvm-nm llvm-readobj; do
                 if [ -x "$MINGW/$tool" ]; then
                   ln -sfn "$MINGW/$tool" "$LLD_BIN/$tool"
                 fi
               done
               test -x "$LLD_BIN/lld-link"
               test -x "$LLD_BIN/llvm-dlltool"
+              test -x "$LLD_BIN/llvm-objcopy"
               ;;
             *)
               echo "::error::unsupported macOS runner architecture"
@@ -242,7 +243,7 @@ jobs:
           echo "::notice::host LLVM: $("$LLVM_BIN/clang" --version | head -1); PE linker: $("$LLD_BIN/lld-link" --version | head -1)"
           # Never prepend Xcode's internal toolchain directory on Intel:
           # its raw cc and bison bypass the /usr/bin xcrun shims and shadow
-          # Homebrew bison. The PE-only directory is sufficient on Intel.
+          # Homebrew bison. Expose selected linker and object utilities on Intel.
           if [ "$(uname -m)" = arm64 ]; then
             echo "$LLVM_BIN" >> "$GITHUB_PATH"
           fi
@@ -264,6 +265,38 @@ jobs:
           printf '#include <errno.h>\nint main(void) { return 0; }\n' > "$PROBE/host.c"
           cc -fsanitize=address,undefined "$PROBE/host.c" -o "$PROBE/host"
           "$PROBE/host"
+          # The iOS wineserver archive requires Mach-O symbol renaming, not
+          # merely the Windows link test. Fail here instead of late in archive.
+          printf 'int shared_session(void) { return 1; }\n' > "$PROBE/macho.c"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -c "$PROBE/macho.c" -o "$PROBE/macho.o"
+          llvm-objcopy --redefine-sym _shared_session=_ws_shared_session "$PROBE/macho.o"
+          "$GITHUB_WORKSPACE/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/llvm-nm" "$PROBE/macho.o" | grep -Fq '_ws_shared_session'
+
+      # Meson is pure Python and Ninja has a macOS universal2 wheel.
+      # Avoid pulling a fresh Python/OpenSSL source build via Homebrew on Intel.
+      - name: Install ninja/meson
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          TOOLS="$RUNNER_TEMP/madeira-build-tools"
+          BIN="$RUNNER_TEMP/madeira-build-tools-bin"
+          packages=()
+          command -v ninja >/dev/null || packages+=(ninja==1.13.0)
+          command -v meson >/dev/null || packages+=(meson==1.9.1)
+          if [ ${#packages[@]} -gt 0 ]; then
+            python3 -m venv "$TOOLS"
+            "$TOOLS/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: --no-deps --retries 2 --timeout 30 "${packages[@]}"
+            mkdir -p "$BIN"
+            for tool in ninja meson; do
+              if [ -x "$TOOLS/bin/$tool" ]; then
+                ln -sfn "$TOOLS/bin/$tool" "$BIN/$tool"
+              fi
+            done
+            export PATH="$BIN:$PATH"
+            echo "$BIN" >> "$GITHUB_PATH"
+          fi
+          ninja --version
+          meson --version
 
       # 13m25s of a 21m37s run was spent rebuilding wine's host tools, every
       # time, for a submodule that does not move. Key the cache on the wine
@@ -943,19 +976,6 @@ jobs:
             echo "::error::win32u $(basename "$f") :: $MSG"
           done
           exit 0
-
-      - name: Install ninja/meson
-        shell: bash
-        timeout-minutes: 10
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          command -v ninja >/dev/null || brew install ninja
-          command -v meson >/dev/null || brew install meson
-          ninja --version
-          meson --version
 
       # madeira-bcd: DXMT's 64-bit dxgi.dll compiled from the dxmt submodule
       # with IDXGIFactory7 + EnumAdapterByLuid (tools/patch-dxgi-factory7.py, on
