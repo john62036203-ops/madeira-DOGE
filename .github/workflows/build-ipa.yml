@@ -214,7 +214,12 @@ jobs:
           PROBE="$(mktemp -d "$RUNNER_TEMP/llvm-probe.XXXXXX")"
           trap 'rm -rf "$PROBE"' EXIT
           printf 'int main(void) { return 0; }\n' > "$PROBE/host.c"
-          "$LLVM_BIN/clang" "$PROBE/host.c" -o "$PROBE/host"
+          # Homebrew LLVM on macOS 26 does not infer Xcode's SDK when
+          # invoked by absolute path. Scope this to the native probe; the
+          # Windows cross driver and iOS build keep their own sysroots.
+          HOST_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          test -d "$HOST_SDK"
+          "$LLVM_BIN/clang" -isysroot "$HOST_SDK" "$PROBE/host.c" -o "$PROBE/host"
           "$PROBE/host"
           # Use the MinGW driver with the selected linker so the ARM64EC
           # CRT/thunk support is linked, just as it is for the real DLLs.
@@ -314,6 +319,9 @@ jobs:
           cd wine
           mkdir -p build-native
           cd build-native
+          # Scope the native macOS SDK to host tools, never the iOS or PE build.
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          test -d "$SDKROOT"
           # An Intel runner (macos-15-intel) defaults to a 32-bit build and stops
           # at "Cannot build a 32-bit program"; Apple silicon is 64-bit already.
           W64=; [ "$(uname -m)" = x86_64 ] && W64=--enable-win64
