@@ -216,9 +216,15 @@ jobs:
           printf 'int main(void) { return 0; }\n' > "$PROBE/host.c"
           "$LLVM_BIN/clang" "$PROBE/host.c" -o "$PROBE/host"
           "$PROBE/host"
-          printf 'int madeira_probe(void) { return 0; }\n' > "$PROBE/pe.c"
+          # Use the MinGW driver with the selected linker so the ARM64EC
+          # CRT/thunk support is linked, just as it is for the real DLLs.
+          test -x "$LLD_BIN/ld.lld"
+          printf '__declspec(dllexport) int madeira_probe(void) { return 0; }\n' > "$PROBE/pe.c"
           "$MINGW/arm64ec-w64-mingw32-clang" -c "$PROBE/pe.c" -o "$PROBE/pe.obj"
-          "$LLD_BIN/lld-link" /machine:arm64ec /dll /noentry "/out:$PROBE/pe.dll" "$PROBE/pe.obj"
+          "$MINGW/arm64ec-w64-mingw32-clang" --ld-path="$LLD_BIN/ld.lld" -shared "$PROBE/pe.obj" -o "$PROBE/pe.dll"
+          "$MINGW/llvm-readobj" --file-headers --coff-exports "$PROBE/pe.dll" > "$PROBE/pe-headers.txt"
+          grep -Fq 'IMAGE_FILE_MACHINE_ARM64EC' "$PROBE/pe-headers.txt"
+          grep -Fq 'Name: madeira_probe' "$PROBE/pe-headers.txt"
           printf 'LIBRARY probe.dll\nEXPORTS\n madeira_probe\n' > "$PROBE/pe.def"
           if [ "$(uname -m)" = x86_64 ]; then
             "$LLD_BIN/llvm-dlltool" -m arm64ec -d "$PROBE/pe.def" -l "$PROBE/probe.lib"
