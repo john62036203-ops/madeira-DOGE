@@ -160,6 +160,7 @@ jobs:
           key: llvm-mingw-20260421-ucrt-macos-universal
 
       - name: Prepare host LLVM and PE linker (no Intel source build)
+        id: hostllvm
         shell: bash
         timeout-minutes: 15
         env:
@@ -239,7 +240,30 @@ jobs:
           test -s "$PROBE/pe.dll"
           test -s "$PROBE/probe.lib"
           echo "::notice::host LLVM: $("$LLVM_BIN/clang" --version | head -1); PE linker: $("$LLD_BIN/lld-link" --version | head -1)"
-          printf '%s\n%s\n' "$LLVM_BIN" "$LLD_BIN" >> "$GITHUB_PATH"
+          # Never prepend Xcode's internal toolchain directory on Intel:
+          # its raw cc and bison bypass the /usr/bin xcrun shims and shadow
+          # Homebrew bison. The PE-only directory is sufficient on Intel.
+          if [ "$(uname -m)" = arm64 ]; then
+            echo "$LLVM_BIN" >> "$GITHUB_PATH"
+          fi
+          echo "$LLD_BIN" >> "$GITHUB_PATH"
+          BISON_BIN="$(brew --prefix bison)/bin"
+          test -x "$BISON_BIN/bison"
+          echo "$BISON_BIN" >> "$GITHUB_PATH"
+          echo "host-sdk=$HOST_SDK" >> "$GITHUB_OUTPUT"
+
+      - name: Verify host tools after PATH setup
+        shell: bash
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
+        run: |
+          test "$(command -v bison)" = "$(brew --prefix bison)/bin/bison"
+          bison --version | head -1
+          PROBE="$(mktemp -d "$RUNNER_TEMP/host-tools.XXXXXX")"
+          trap 'rm -rf "$PROBE"' EXIT
+          printf '#include <errno.h>\nint main(void) { return 0; }\n' > "$PROBE/host.c"
+          cc -fsanitize=address,undefined "$PROBE/host.c" -o "$PROBE/host"
+          "$PROBE/host"
 
       # 13m25s of a 21m37s run was spent rebuilding wine's host tools, every
       # time, for a submodule that does not move. Key the cache on the wine
@@ -322,6 +346,7 @@ jobs:
           # Scope the native macOS SDK to host tools, never the iOS or PE build.
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           test -d "$SDKROOT"
+          export BISON="$(brew --prefix bison)/bin/bison"
           # An Intel runner (macos-15-intel) defaults to a 32-bit build and stops
           # at "Cannot build a 32-bit program"; Apple silicon is 64-bit already.
           W64=; [ "$(uname -m)" = x86_64 ] && W64=--enable-win64
@@ -361,6 +386,7 @@ jobs:
           cd wine
           mkdir -p build-macos
           cd build-macos
+          export BISON="$(brew --prefix bison)/bin/bison"
           ../configure --enable-win64 --disable-tests \
             CC="xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0" \
             CROSSCC="xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0" \
@@ -374,6 +400,11 @@ jobs:
             --without-capi --without-cups --without-krb5 --without-ldap \
             --without-netapi --without-sdl --without-udev --without-unwind \
             > "$GITHUB_WORKSPACE/wine-configure.log" 2>&1 || true
+          if [ ! -s Makefile ] || [ ! -s include/config.h ]; then
+            tail -80 "$GITHUB_WORKSPACE/wine-configure.log"
+            echo "::error::Wine cross configure did not generate Makefile/config.h"
+            exit 1
+          fi
 
       - name: Generate cross-tree headers and patch config.h for iOS SDK
         shell: bash
@@ -542,6 +573,8 @@ jobs:
         run: python3 tools/patch-wine-dir-cache-per-process.py wine/dlls/ntdll/unix/file.c
 
       - name: Patch wine with the game text-log mirror
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-guest-log.py
           python3 tools/patch-wine-guest-log.py wine/dlls/ntdll/unix/file.c
@@ -597,6 +630,8 @@ jobs:
           bash build/rppairing-ios/build.sh
           ls -la app/Madeira/libmadeira_rppairing.a
       - name: Check and patch opt-in app-local DLL reads
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-app-local-dll.py
           python3 tools/patch-wine-app-local-dll.py wine/dlls/ntdll/unix/file.c
@@ -604,23 +639,35 @@ jobs:
       # Upstream's host test for the cache (compiles the cut-out cache under ASan
       # against real directories); runs after every file.c patch is in.
       - name: Check the directory-listing cache
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-dircache.py
 
       - name: Check opt-in graphics DLL lifetime
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-graphics-pin.py
 
       - name: Check ARM64EC allocator span geometry
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-rpmalloc-span8.py
 
       - name: Check pool failure capacity diagnostics
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-pool-failure-census.py
 
       - name: Check per-thread trampoline capacity
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-teb-trampoline-capacity.py
 
       # madeira-doge: opt-in FEX split lock (BCD PR #46) and ntdll-x64fast.dll (Playport x64 stubs)
       - name: Check FEX split lock and the x64 ntdll fast paths
         continue-on-error: true
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           rc=0
           python3 tests/host/check-fex-split-lock.py > check-fex-split-lock.out 2>&1 || { rc=1; echo "::error title=check-fex-split-lock::$(grep -E 'FAIL' check-fex-split-lock.out | head -5 | tr '\n' ' ' | tr -d '%' | cut -c1-900)"; }
@@ -628,15 +675,21 @@ jobs:
           exit $rc
 
       - name: Check read-only image patch diagnostics
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-image-patch-trace.py
           python3 tests/host/check-iat-sync-owner.py
 
       - name: Check virtual storage device contracts
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-storage-device.py
 
       - name: Check wineserver request doorbell, fd reply and direct requests
         continue-on-error: true
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           rc=0
           python3 tests/host/check-srv-doorbell.py > check-srv-doorbell.out 2>&1 || { rc=1; echo "::error title=check-srv-doorbell::$(tail -c 900 check-srv-doorbell.out | tr '\n' ' ' | tr -d '%')"; }
@@ -647,14 +700,20 @@ jobs:
           exit $rc
 
       - name: Check paired IPA and OTA publication contracts
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-ota-variants.py
 
       - name: Check WoW window guard reservation contracts
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-wow-guard.py
           python3 tests/host/check-lazy-windows.py
 
       - name: Check JIT pool image placement contracts
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-pool-low-images.py
           python3 tests/host/check-x64-image-nocopy.py
@@ -667,6 +726,8 @@ jobs:
 
       - name: Check opt-in fence, eco and swap switches (willfaust/Madeira #342)
         continue-on-error: true
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-fence-poll-backoff.py
           python3 tests/host/check-eco-prio.py
@@ -677,12 +738,16 @@ jobs:
 
       # madeira-bcd: ring-share (opt-in) and d3d12-fl-12-1 / d3d12-sm-6-7 (opt-in).
       - name: Check ring-share and D3D12 feature level switches
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: |
           python3 tests/host/check-ring-share.py
           python3 tests/host/check-d3d12-fl-12-1.py
 
       # madeira-bcd: the frame-cap power governor (opt-in: env.MADEIRA_FPS_CAP / MADEIRA_FPS_GOV_MW).
       - name: Check fps-gov
+        env:
+          SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-fps-gov.py
 
       # [dns]: every guest getaddrinfo by name, and MADEIRA_DNS_TIMEOUT_MS to
