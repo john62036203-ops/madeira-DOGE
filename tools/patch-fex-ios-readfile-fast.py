@@ -122,8 +122,9 @@ NEW_HOOK = """  if (!InvalidationTracker || !ThreadState) {
 """ % MARK
 
 HOOK_HEAD = "void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After, NTSTATUS Status) {\n"
-NEW_HOOK_HEAD = ("// %s: MADEIRA_FEX_READFILE_FAST=1 (read in ProcessInit); false = the hook as before.\n"
-                 "static bool MadeiraFexReadFileFast = false;\n\n" % MARK) + HOOK_HEAD
+INIT_HEAD = "NTSTATUS ProcessInit() {\n"
+NEW_INIT_HEAD = ("// %s: MADEIRA_FEX_READFILE_FAST=1 (read in ProcessInit); false = the hook as before.\n"
+                 "static bool MadeiraFexReadFileFast = false;\n\n" % MARK) + INIT_HEAD
 
 OLD_INIT = "  FEX::Windows::Logging::Init();\n"
 NEW_INIT = """  FEX::Windows::Logging::Init();
@@ -149,7 +150,8 @@ def main():
     if MARK in h or MARK in m:
         sys.exit("patch-fex-ios-readfile-fast: half applied (one of the two files carries the mark)")
     for what, text, old in (("RWXIntervals member", h, OLD_LIST), ("the read hook's early return", m, OLD_HOOK),
-                            ("BTCpu64NotifyReadFile", m, HOOK_HEAD), ("ProcessInit's Logging::Init", m, OLD_INIT)):
+                            ("BTCpu64NotifyReadFile", m, HOOK_HEAD), ("ProcessInit", m, INIT_HEAD),
+                            ("ProcessInit's Logging::Init", m, OLD_INIT)):
         if text.count(old) != 1:
             sys.exit("patch-fex-ios-readfile-fast: %s not found once (%d times; FEX changed)" % (what, text.count(old)))
     if "#include <atomic>" not in h:
@@ -165,7 +167,7 @@ def main():
     if re.search(r"[(,&]\s*RWXIntervals\s*[,)]", (root / "Source/Windows/Common/InvalidationTracker.cpp").read_text()):
         sys.exit("patch-fex-ios-readfile-fast: RWXIntervals is passed whole to a function")
     h = h.replace(OLD_LIST, NEW_LIST)
-    m = m.replace(OLD_HOOK, NEW_HOOK).replace(HOOK_HEAD, NEW_HOOK_HEAD).replace(OLD_INIT, NEW_INIT)
+    m = m.replace(OLD_HOOK, NEW_HOOK).replace(INIT_HEAD, NEW_INIT_HEAD).replace(OLD_INIT, NEW_INIT)
     hp.write_text(h)
     mp.write_text(m)
     print("FEX ARM64EC: file reads into never-RWX memory skip the code locks, opt-in with MADEIRA_FEX_READFILE_FAST=1")

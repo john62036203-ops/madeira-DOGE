@@ -1890,18 +1890,13 @@ jobs:
       # enters this repository or its history. The files are copied
       # byte-for-byte; nothing is repacked or re-signed.
       #
-      # Not with 7zz, though, whatever the doc says. It reports the download as
-      #   Type = PE   CPU = x86   Image Size = 495616   InternalName: setup
-      # for a 25 MB file: this is a WiX Burn bundle, a half-megabyte setup stub
-      # with the real payload appended after the PE image as an attached
-      # container. 7zz only ever sees the stub, so it unpacks 40 files of
-      # sections and resources and none of the DLLs -- and the doc's
-      # .rsrc/1033/CABINET path belongs to the pre-2015 layout, which this
-      # package no longer has at all.
-      #
-      # cabextract is built for exactly this: it scans a file for embedded
-      # cabinet headers rather than trusting its container format.
+      # Opening the EXE directly with 7zz only unpacks the Burn setup stub.
+      # The fast path instead carves the attached CABs before extraction and
+      # checks all twelve x64 PE files for intact certificate tables. It uses a
+      # checksum-verified native prebuilt 7zz, avoiding Homebrew source builds.
+      # Keep the existing cabextract/msiextract path as a fallback.
       - name: Fetch the VC++ runtime DLLs from Microsoft
+        timeout-minutes: 120
         shell: bash
         run: |
           set +e
@@ -1911,16 +1906,48 @@ jobs:
                 msvcp140_atomic_wait.dll msvcp140_codecvt_ids.dll vcamp140.dll
                 vccorlib140.dll vcomp140.dll vcruntime140.dll vcruntime140_1.dll
                 vcruntime140_threads.dll"
-          command -v cabextract >/dev/null 2>&1 || brew install cabextract
-          command -v msiextract >/dev/null 2>&1 || brew install msitools
-
-          curl -fL --retry 3 --retry-delay 2 -o /tmp/vcr.exe \
-            https://aka.ms/vs/17/release/vc_redist.x64.exe
-          if [ ! -s /tmp/vcr.exe ]; then
-            echo "::warning::VC_redist.x64.exe download failed -- MSVC games will not start"
-            exit 0
+          # The 0.1.949 Intel build lost DNS for aka.ms after spending 85
+          # minutes installing tools. Use the identical, verified direct
+          # Microsoft URL; keep Microsoft's official short link as fallback.
+          VCR_SHA=cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b
+          VCR_URL=https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe
+          rm -f /tmp/vcr.exe
+          if curl -fLsS --connect-timeout 15 --max-time 90 --retry 2 --retry-delay 2 -o /tmp/vcr.exe "$VCR_URL" &&
+            echo "$VCR_SHA  /tmp/vcr.exe" | shasum -a 256 -c; then
+            echo "downloaded the verified Microsoft VC++ runtime"
+          else
+            rm -f /tmp/vcr.exe
+            if ! curl -fLsS --connect-timeout 15 --max-time 90 --retry 2 --retry-delay 2 -o /tmp/vcr.exe \
+              https://aka.ms/vs/17/release/vc_redist.x64.exe || [ ! -s /tmp/vcr.exe ]; then
+              echo "::error::Both Microsoft VC++ runtime download URLs failed; previous release preserved"
+              exit 1
+            fi
           fi
           echo "downloaded $(wc -c < /tmp/vcr.exe | tr -d ' ') bytes"
+
+          ZZ_VERSION=26.06
+          case "$(uname -m)" in
+            arm64)
+              ZZ_ARCHIVE=7z2606-mac.tar.xz
+              ZZ_SHA=b6f17920b4240940461dac8ef4009891881ac44d2a5ead625ede2ec8472185dd ;;
+            x86_64)
+              ZZ_ARCHIVE=7z2606-mac-x64.tar.xz
+              ZZ_SHA=3af68b124052da7fc2a246c96b0bea6a68bfee389baa788f4cead1a133445586 ;;
+            *) ZZ_ARCHIVE= ;;
+          esac
+          ZZDIR="$(mktemp -d)"
+          if [ -n "$ZZ_ARCHIVE" ] &&
+            curl -fLsS --connect-timeout 15 --max-time 90 --retry 2 --retry-delay 2 \
+              -o "$ZZDIR/$ZZ_ARCHIVE" "https://github.com/ip7z/7zip/releases/download/$ZZ_VERSION/$ZZ_ARCHIVE" &&
+            echo "$ZZ_SHA  $ZZDIR/$ZZ_ARCHIVE" | shasum -a 256 -c &&
+            tar -xf "$ZZDIR/$ZZ_ARCHIVE" -C "$ZZDIR" 7zz &&
+            python3 tools/fetch-vcruntime-fast.py --installer /tmp/vcr.exe --7zz "$ZZDIR/7zz" --dest "$DEST"; then
+            echo "::notice::VC++ runtime 12/12 recovered with prebuilt 7-Zip"
+            exit 0
+          fi
+          echo "::warning::7-Zip fast extraction unavailable; trying the original CAB/MSI extraction"
+          command -v cabextract >/dev/null 2>&1 || brew install cabextract
+          command -v msiextract >/dev/null 2>&1 || brew install msitools
 
           rm -rf /tmp/vcx; mkdir -p /tmp/vcx/a /tmp/vcx/carve
           cabextract -q -d /tmp/vcx/a /tmp/vcr.exe 2>&1 | tail -3
@@ -2019,18 +2046,10 @@ jobs:
               print(('  signed  ' if ok else '  UNSIGNED'), path.split('/')[-1])
           PYEOF
 
-      # The directory has to exist or xcodebuild fails the archive outright,
-      # but the DLLs themselves are Microsoft's and cannot be committed.
-      - name: Report vcruntime contents
+      # Do not call a build usable if the runtime is incomplete (as in 949).
+      - name: Verify all 12 x64 VC++ runtime DLLs
         shell: bash
-        run: |
-          shopt -s nullglob
-          DLLS=(app/Madeira/x86_64-vcruntime/*.dll)
-          echo "x86_64-vcruntime DLLs present: ${#DLLS[@]} of 12"
-          if [ "${#DLLS[@]}" -lt 12 ]; then
-            echo "::warning::IPA will build, but games built with MSVC will not \
-          start until the VC++ runtime DLLs are added -- see tools/fetch-vcruntime.md"
-          fi
+        run: python3 tools/fetch-vcruntime-fast.py --verify-only --dest app/Madeira/x86_64-vcruntime
 
       # Upstream's Built-in StikJIT pairs with the device itself (app/Madeira/
       # JITPairing.swift, the MadeiraJITHelper extension); the app target links
@@ -2258,6 +2277,11 @@ jobs:
           # it near 3.3 GB. Only what a free profile grants is asked for here; a
           # key the profile lacks can stop the app launching.
           APP=build-out/Payload/Madeira.app
+          python3 tools/fetch-vcruntime-fast.py --verify-only --dest "$APP/x86_64-vcruntime"
+          [ -s "$APP/arm64ec-windows/xtajit64-fex2612.dll" ] || {
+            echo "::error::FEX-2612 disk-cache module missing from packaged app"
+            exit 1
+          }
           ENT="$RUNNER_TEMP/sideload.entitlements"
           /usr/libexec/PlistBuddy -c "Add :com.apple.developer.kernel.increased-memory-limit bool true" \
                                   -c "Add :get-task-allow bool true" "$ENT" > /dev/null
