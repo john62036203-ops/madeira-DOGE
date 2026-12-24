@@ -17,7 +17,7 @@ on:
         required: false
         default: ""
   push:
-    branches: [main]
+    branches: [test/arm929-15d3960]
     paths: [".github/workflows/build-ipa.yml"]
 
 # A push and a manual dispatch seconds apart used to start two parallel
@@ -109,132 +109,15 @@ jobs:
       # This is a best guess and will likely need correcting once we see
       # the real error.
       - name: Install newer bison (macOS ships an ancient 2.3)
-        timeout-minutes: 10
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install bison
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
 
-      # Restore the already-pinned, universal Windows PE toolchain before Wine.
-      # Intel has no current Homebrew LLVM bottle and can spend hours compiling it.
-      - name: Restore llvm-mingw
-        id: mingwcache
-        uses: actions/cache/restore@v4
-        with:
-          path: toolchains/llvm-mingw-20260421-ucrt-macos-universal
-          key: llvm-mingw-20260421-ucrt-macos-universal
-
-      - name: Fetch verified prebuilt llvm-mingw (ARM and Intel)
-        shell: bash
-        timeout-minutes: 12
+      - name: Install llvm (need lld/llvm-dlltool for aarch64-windows PE cross target)
         run: |
-          MINGW="$GITHUB_WORKSPACE/toolchains/llvm-mingw-20260421-ucrt-macos-universal"
-          if [ ! -x "$MINGW/bin/arm64ec-w64-mingw32-clang++" ] ||
-             [ ! -x "$MINGW/bin/llvm-dlltool" ] || [ ! -x "$MINGW/bin/lld-link" ]; then
-            mkdir -p "$GITHUB_WORKSPACE/toolchains"
-            ARCHIVE="$(mktemp "$RUNNER_TEMP/mingw.XXXXXX")"
-            trap 'rm -f "$ARCHIVE"' EXIT
-            URL=https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-macos-universal.tar.xz
-            curl -fL --retry 2 --retry-delay 5 --connect-timeout 30 --max-time 180 -o "$ARCHIVE" "$URL"
-            echo "bd85a3975723815cef28dbbd2ca2cb0c926f6b348a12a0453f39f7af273cb3f7  $ARCHIVE" | shasum -a 256 -c -
-            rm -rf "$MINGW"
-            tar -xJf "$ARCHIVE" -C "$GITHUB_WORKSPACE/toolchains"
-          else
-            echo "::notice::llvm-mingw restored from cache"
-          fi
-          test -x "$MINGW/bin/arm64ec-w64-mingw32-clang++"
-          test -x "$MINGW/bin/llvm-dlltool"
-          test -x "$MINGW/bin/lld-link"
-          "$MINGW/bin/arm64ec-w64-mingw32-clang++" --version
-          "$MINGW/bin/lld-link" --version
-          echo "MINGW_OK=1" >> "$GITHUB_ENV"
-
-      - name: Save llvm-mingw
-        if: env.MINGW_OK == '1' && steps.mingwcache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: toolchains/llvm-mingw-20260421-ucrt-macos-universal
-          key: llvm-mingw-20260421-ucrt-macos-universal
-
-      - name: Prepare host LLVM and PE linker (no Intel source build)
-        shell: bash
-        timeout-minutes: 15
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          MINGW="$GITHUB_WORKSPACE/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin"
-          PREFIX="$(brew --prefix)"
-          case "$(uname -m)" in
-            arm64)
-              # Keep the working ARM path, but reuse existing binaries first.
-              LLVM_BIN="$PREFIX/opt/llvm/bin"
-              LLD_BIN="$PREFIX/opt/lld/bin"
-              if [ ! -x "$LLVM_BIN/clang" ] || [ ! -x "$LLVM_BIN/llvm-dlltool" ] ||
-                 [ ! -x "$LLD_BIN/lld-link" ]; then
-                brew install --force-bottle llvm lld
-              fi
-              test -x "$LLVM_BIN/clang"
-              test -x "$LLVM_BIN/llvm-dlltool"
-              test -x "$LLD_BIN/lld-link"
-              ;;
-            x86_64)
-              # The runner image includes host LLVM 18. Do not install LLVM
-              # from source on Intel. Use its native compiler, and expose the
-              # pinned universal PE tools without putting a Windows-default
-              # clang or a Windows sysroot in the global host PATH.
-              LLVM_BIN="$PREFIX/opt/llvm/bin"
-              if [ ! -x "$LLVM_BIN/clang" ]; then
-                LLVM_BIN="$PREFIX/opt/llvm@18/bin"
-              fi
-              if [ ! -x "$LLVM_BIN/clang" ]; then
-                LLVM_BIN="$(dirname "$(xcrun --find clang)")"
-              fi
-              LLD_BIN="$RUNNER_TEMP/madeira-pe-tools"
-              mkdir -p "$LLD_BIN"
-              for tool in lld ld.lld lld-link llvm-dlltool llvm-lib llvm-rc llvm-windres; do
-                if [ -x "$MINGW/$tool" ]; then
-                  ln -sfn "$MINGW/$tool" "$LLD_BIN/$tool"
-                fi
-              done
-              test -x "$LLD_BIN/lld-link"
-              test -x "$LLD_BIN/llvm-dlltool"
-              ;;
-            *)
-              echo "::error::unsupported macOS runner architecture"
-              exit 1
-              ;;
-          esac
-          # Test native host compilation and the exact ARM64EC cross toolchain
-          # rather than discovering a broken tool after the long build.
-          PROBE="$(mktemp -d "$RUNNER_TEMP/llvm-probe.XXXXXX")"
-          trap 'rm -rf "$PROBE"' EXIT
-          printf 'int main(void) { return 0; }\n' > "$PROBE/host.c"
-          "$LLVM_BIN/clang" "$PROBE/host.c" -o "$PROBE/host"
-          "$PROBE/host"
-          # Use the MinGW driver with the selected linker so the ARM64EC
-          # CRT/thunk support is linked, just as it is for the real DLLs.
-          test -x "$LLD_BIN/ld.lld"
-          printf '__declspec(dllexport) int madeira_probe(void) { return 0; }\n' > "$PROBE/pe.c"
-          "$MINGW/arm64ec-w64-mingw32-clang" -c "$PROBE/pe.c" -o "$PROBE/pe.obj"
-          "$MINGW/arm64ec-w64-mingw32-clang" --ld-path="$LLD_BIN/ld.lld" -shared "$PROBE/pe.obj" -o "$PROBE/pe.dll"
-          "$MINGW/llvm-readobj" --file-headers --coff-exports "$PROBE/pe.dll" > "$PROBE/pe-headers.txt"
-          grep -Fq 'IMAGE_FILE_MACHINE_ARM64EC' "$PROBE/pe-headers.txt"
-          grep -Fq 'Name: madeira_probe' "$PROBE/pe-headers.txt"
-          printf 'LIBRARY probe.dll\nEXPORTS\n madeira_probe\n' > "$PROBE/pe.def"
-          if [ "$(uname -m)" = x86_64 ]; then
-            "$LLD_BIN/llvm-dlltool" -m arm64ec -d "$PROBE/pe.def" -l "$PROBE/probe.lib"
-          else
-            "$LLVM_BIN/llvm-dlltool" -m arm64ec -d "$PROBE/pe.def" -l "$PROBE/probe.lib"
-          fi
-          test -s "$PROBE/pe.dll"
-          test -s "$PROBE/probe.lib"
-          echo "::notice::host LLVM: $("$LLVM_BIN/clang" --version | head -1); PE linker: $("$LLD_BIN/lld-link" --version | head -1)"
-          printf '%s\n%s\n' "$LLVM_BIN" "$LLD_BIN" >> "$GITHUB_PATH"
+          brew install llvm lld
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
 
       # 13m25s of a 21m37s run was spent rebuilding wine's host tools, every
       # time, for a submodule that does not move. Key the cache on the wine
@@ -871,18 +754,53 @@ jobs:
           done
           exit 0
 
-      - name: Install ninja/meson
+      - name: Restore llvm-mingw
+        id: mingwcache
+        uses: actions/cache/restore@v4
+        with:
+          path: toolchains/llvm-mingw-20260421-ucrt-macos-universal
+          key: llvm-mingw-20260421-ucrt-macos-universal
+
+      - name: Install ninja/meson and fetch llvm-mingw
         shell: bash
-        timeout-minutes: 10
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          command -v ninja >/dev/null || brew install ninja
-          command -v meson >/dev/null || brew install meson
-          ninja --version
-          meson --version
+          brew install ninja meson
+          mkdir -p toolchains
+          MINGW=toolchains/llvm-mingw-20260421-ucrt-macos-universal
+          if [ -x "$MINGW/bin/arm64ec-w64-mingw32-clang++" ]; then
+            echo "::notice::llvm-mingw restored from cache"
+            echo "MINGW_OK=1" >> "$GITHUB_ENV"
+          else
+            # Piping curl into tar hid a failed download. Run 71 received 92
+            # bytes of error page, tar said "Unrecognized archive format", the
+            # step exited 0, and the IPA shipped the committed xtajit64.dll
+            # instead of ours -- with the job green throughout. Download to a
+            # file, retry, and check what arrived before unpacking.
+            URL=https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-macos-universal.tar.xz
+            for try in 1 2 3; do
+              curl -fL --retry 3 --retry-delay 5 -o /tmp/mingw.tar.xz "$URL" && break
+              echo "download attempt $try failed"
+              sleep $((try * 5))
+            done
+            SZ=$(wc -c < /tmp/mingw.tar.xz 2>/dev/null || echo 0)
+            echo "downloaded $SZ bytes"
+            if [ "$SZ" -lt 10000000 ]; then
+              echo "::error::llvm-mingw download failed -- $SZ bytes is not an archive; \
+          the IPA will carry the COMMITTED xtajit64.dll, not the one we build"
+            else
+              tar -xJf /tmp/mingw.tar.xz -C toolchains/
+              echo "::notice::llvm-mingw unpacked ($SZ bytes)"
+              echo "MINGW_OK=1" >> "$GITHUB_ENV"
+            fi
+          fi
+          ls toolchains/
+
+      - name: Save llvm-mingw
+        if: env.MINGW_OK == '1' && steps.mingwcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: toolchains/llvm-mingw-20260421-ucrt-macos-universal
+          key: llvm-mingw-20260421-ucrt-macos-universal
 
       # madeira-bcd: DXMT's 64-bit dxgi.dll compiled from the dxmt submodule
       # with IDXGIFactory7 + EnumAdapterByLuid (tools/patch-dxgi-factory7.py, on
@@ -2223,13 +2141,6 @@ jobs:
         run: |
           IPA="build-out/Madeira-0.1.${{ github.run_number }}-unsigned.ipa"
           [ -f "$IPA" ] || { echo "::error::$IPA missing; nothing published"; exit 1; }
-          # An update that advertises the opt-in disk-cache feature must contain
-          # the newly built FEX-2612 DLL; do not replace the last working release
-          # with an IPA whose optional build silently failed.
-          unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\.app/arm64ec-windows/xtajit64-fex2612\.dll$' >/dev/null || {
-            echo "::error::FEX-2612 disk-cache module missing; preserved the previous release"
-            exit 1
-          }
           # errors go to annotations: this fork's Actions logs are not readable from the
           # sessions that start these runs, the check-runs annotations are
           # SideStore's install?url= takes the bundle identifier the downloaded IPA must

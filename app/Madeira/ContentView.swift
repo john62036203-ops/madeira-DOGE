@@ -230,7 +230,7 @@ final class MetalBackedView: UIView {
     /// Sizes the presented layer's host view to gameRect(). `[display] apply`
     /// is logged when the result changes.
     private func applyDisplayMode(reason: String) {
-        guard let w = window else { return }
+        guard let w = window, bounds.width > 0, bounds.height > 0 else { return }
         let r = gameRect()
         MetalHostView.shared.frame = convert(r, to: w)
         // The desktop compositor lays the guest display out in the same rect,
@@ -296,7 +296,9 @@ final class MetalBackedView: UIView {
         // desktop aspect-fit inside THIS placeholder's area, exactly like
         // the games' Metal layer — never over the whole phone screen.
         let full = convert(bounds, to: w)
-        winios_set_compositor_frame(full.minX, full.minY, full.width, full.height)
+        if full.width > 0, full.height > 0 {
+            winios_set_compositor_frame(full.minX, full.minY, full.width, full.height)
+        }
         if !Self.layerRegistered {
             Self.layerRegistered = true
             madeira_display_set_layer(host.metalLayer)
@@ -314,7 +316,9 @@ final class MetalBackedView: UIView {
         if let w = window {
             applyDisplayMode(reason: "layout")
             let full = convert(bounds, to: w)
-            winios_set_compositor_frame(full.minX, full.minY, full.width, full.height)
+            if full.width > 0, full.height > 0 {
+                winios_set_compositor_frame(full.minX, full.minY, full.width, full.height)
+            }
         }
     }
 
@@ -3882,6 +3886,13 @@ struct ContentView: View {
             if inLibrary {
                 if let profile { library.begin(profile, dock: game) }
                 else { library.begin(.dockSession(title: game.name, width: width, height: height), remember: false, dock: game) }
+                // Let SwiftUI install the session surface before the debugger
+                // suspends the process. A device notification can precede rotation.
+                let sessionID = library.current
+                let started = library.launchStartedAt
+                await TouchControlsHost.settleDockLayout()
+                guard sessionID != nil, library.current == sessionID,
+                      library.launchStartedAt == started else { return }
             }
             runWineFullSequence(profile: profile)
         }
@@ -4494,6 +4505,39 @@ final class ControlsWindow: UIWindow {
 enum TouchControlsHost {
     private static var window: ControlsWindow?
 
+    @MainActor static func settleDockLayout() async {
+        var previous: CGSize?
+        var samples = 0
+        // Bound the wait to keep windowed sessions and external displays usable.
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard let view = MetalBackedView.keyboardTarget,
+                  let scene = view.window?.windowScene,
+                  scene.activationState == .foregroundActive,
+                  let overlay = window, overlay.windowScene === scene else {
+                samples = 0
+                continue
+            }
+            let size = scene.coordinateSpace.bounds.size
+            guard size.width > 0, size.height > 0,
+                  abs(view.bounds.width - size.width) < 1,
+                  abs(view.bounds.height - size.height) < 1,
+                  view.window?.rootViewController?.transitionCoordinator == nil else {
+                samples = 0
+                continue
+            }
+            samples = previous == size ? samples + 1 : 1
+            previous = size
+            if samples >= 3 {
+                refit(scene)
+                MetalBackedView.relayoutLive()
+                LogStore.shared.log("[dock-layout] ready scene=\(size) overlay=\(frameText)")
+                return
+            }
+        }
+        LogStore.shared.log("[dock-layout] timeout overlay=\(frameText), continuing")
+    }
+
     static func attach() {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
@@ -4508,12 +4552,12 @@ enum TouchControlsHost {
             // ordering nothing inside the app window can undo.
             w.windowLevel = .normal + 101
             w.backgroundColor = .clear
-            w.isHidden = false        // deliberately never made key
             let host = UIHostingController(rootView: TouchControlsOverlay())
             host.view.backgroundColor = .clear
             w.rootViewController = host
             PointerLock.register(host)
             window = w
+            w.isHidden = false        // show only after installing the root, never make key
         }
         window?.frame = scene.coordinateSpace.bounds
         fputs("[controls] ml644 overlay attached frame=\(window?.frame ?? .zero) " +
@@ -4528,8 +4572,9 @@ enum TouchControlsHost {
     }
 
     private static func refit(_ scene: UIWindowScene) {
-        guard let w = window else { return }
+        guard let w = window, w.windowScene === scene else { return }
         let want = scene.coordinateSpace.bounds
+        guard want.width > 0, want.height > 0 else { return }
         let stale = w.frame != want || w.isHidden || (w.rootViewController?.view.frame.size ?? want.size) != want.size
         guard stale else { return }
         LogStore.shared.log("[touch-controls] madeira-doge refit: window \(Int(w.frame.width))x\(Int(w.frame.height)) hidden=\(w.isHidden ? 1 : 0) "

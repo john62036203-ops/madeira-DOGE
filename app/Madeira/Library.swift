@@ -4991,7 +4991,6 @@ struct LibraryHUD: View {
     @State private var fenceMode = FPSOverlayFenceMode.current
     /// madeira-bcd (ml2100): the running game's controller API for its next start.
     @State private var padMode = "xinput"
-    @State private var launchVisible = false
     /// The Session menu's Controller binds page (keyboard-and-mouse mode).
     @State private var bindsPage = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -4999,15 +4998,14 @@ struct LibraryHUD: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 if model.launching, let entry = model.activeEntry {
+                    // Keep the desktop covered even if rotation interrupts view appearance.
+                    Color.black.ignoresSafeArea()
                     launchBackdrop(entry).overlay(.black.opacity(0.65)).ignoresSafeArea()
-                        .opacity(launchVisible ? 1 : 0)
                     launchView(entry, geometry: geo)
-                        .opacity(launchVisible ? 1 : 0)
-                        .scaleEffect(launchVisible || reduceMotion ? 1 : 0.96)
                 }
                 if !model.launching && model.performance { LibraryFloatingItem(isMenu: false, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.liveLogs && !model.launching { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, Self.topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
-                if !model.sessionMessage.isEmpty { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
+                if !model.sessionMessage.isEmpty && !(model.launching && model.activeEntry != nil && model.sessionMessage == "Starting…") { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
                 if !model.launching { LibraryFloatingItem(isMenu: true, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.menu {
                     Color.black.opacity(0.5).ignoresSafeArea().onTapGesture { model.menu = false }.transition(.opacity)
@@ -5022,9 +5020,6 @@ struct LibraryHUD: View {
                 }
             }
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85), value: model.menu)
-            .onAppear {
-                withAnimation(.easeOut(duration: reduceMotion ? 0.15 : 0.35)) { launchVisible = true }
-            }
             .preferredColorScheme(.dark)
         }.ignoresSafeArea()
         .onAppear { model.saveCurrentProfile() }
