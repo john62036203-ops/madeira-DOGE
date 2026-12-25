@@ -80,3 +80,13 @@ PE and CodeMap. It never publishes or modifies the Madeira IPA. The
 block/code/page and relocation ranges, and the expected output filename.
 Its six byte-fixture tests passed; passing inspection does not prove
 executability, correct relocation semantics or iOS compatibility.
+
+
+Native Windows Arm smoke test (run 51726147344) built the compiler and
+seed map successfully, then exited with access violation 0xC0000005 before
+producing an FXCC file. This does not establish that x86 translation or the
+seed format is wrong. The next controlled test uses Ubuntu Arm and official
+Wine 10, verifies native ARM64 and ARM64EC probes first, then attempts
+actual cache generation with the same fixture. Wine package ARM64EC support
+must be demonstrated, not inferred from the version. No cache is loaded by
+Madeira and no IPA is published by this workflow.
