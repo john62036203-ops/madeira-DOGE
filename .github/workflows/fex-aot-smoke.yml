@@ -1,0 +1,118 @@
+name: FEX AOT compiler smoke test (developer only)
+
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/fex-aot-smoke.yml'
+      - 'tools/fex-aot-seed-map.py'
+      - 'tools/fex-aot-inspect.py'
+      - 'tools/test-fex-aot-inspect.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fex-aot-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned tools and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p aot-compiler artifact
+          cd aot-compiler
+          curl --fail --location --retry 3 --max-time 180 -o llvm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo 'f8b8cce779affeab47bcaec6ce6e9e768b166094a366123ef64b2d0b389cc121  llvm.tar.xz' | sha256sum -c -
+          tar -xf llvm.tar.xz
+          echo "$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+          git init FEX
+          git -C FEX fetch --depth=1 https://github.com/FEX-Emu/FEX.git 76adaa0f69d5534cd4d6978983d3a165ae39242c
+          git -C FEX checkout --detach FETCH_HEAD
+          test "$(git -C FEX rev-parse HEAD)" = 76adaa0f69d5534cd4d6978983d3a165ae39242c
+          git -C FEX submodule update --init --depth=1 --jobs=5 -- External/fmt External/rpmalloc External/range-v3 External/unordered_dense External/xxhash Source/Common/cpp-optparse
+          git -C FEX submodule status -- External/fmt External/rpmalloc External/range-v3 External/unordered_dense External/xxhash Source/Common/cpp-optparse | tee pinned-deps.txt
+          ! grep -E '^[-+U]' pinned-deps.txt
+      - name: Build actual ARM64EC offline compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd aot-compiler
+          cmake -S FEX -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/FEX/Data/CMake/toolchain_mingw.cmake" \
+            -DMINGW_TRIPLE=arm64ec-w64-mingw32 -DTUNE_CPU=none -DENABLE_LTO=OFF \
+            -DENABLE_ASSERTIONS=ON -DENABLE_CCACHE=OFF -DBUILD_TESTING=OFF \
+            -DBUILD_FEX_MINGW_TESTS=OFF -DENABLE_OFFLINE_TELEMETRY=OFF \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build --target FEXOfflineCompiler -j 4
+          llvm-readobj --file-headers build/Bin/FEXOfflineCompiler64.exe | tee compiler-header.txt
+          grep -F 'IMAGE_FILE_MACHINE_ARM64EC' compiler-header.txt
+          cp build/Bin/FEXOfflineCompiler64.exe ../artifact/
+      - name: Generate self-owned synthetic PE and seed map
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > artifact/sample.c <<'EOF'
+          __attribute__((noinline)) int sample(int x) { volatile int v=x+1; return v*3; }
+          int main(void) { return sample(3)==12 ? 0 : 1; }
+          EOF
+          x86_64-w64-mingw32-clang -O2 artifact/sample.c -o artifact/sample.exe
+          python3 tools/fex-aot-seed-map.py artifact/sample.exe --windows-path 'C:\aot-test\sample.exe' --output artifact/sample.codemap --max-seeds 32 | tee artifact/seed.json
+          python3 tools/test-fex-aot-inspect.py
+          cp tools/fex-aot-inspect.py artifact/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fex-aot-smoke-input
+          path: artifact
+          retention-days: 3
+          if-no-files-found: error
+  generate:
+    needs: compile
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fex-aot-smoke-input
+          path: smoke
+      - name: Generate an actual offline cache on Windows Arm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Native Arm runner required' }
+          $src = (Resolve-Path smoke).Path
+          $work = 'C:\aot-test'
+          New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+          Copy-Item -Path "$src\*" -Destination $work
+          Set-Location $work
+          $seed = Get-Content seed.json -Raw | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 sample.exe).Hash.ToLower() -ne $seed.sha256) { throw 'Fixture hash mismatch' }
+          New-Item -ItemType Directory -Path out | Out-Null
+          $p = Start-Process -FilePath "$work\FEXOfflineCompiler64.exe" -ArgumentList @('generate', '--outdir', 'C:/aot-test/out', '--fileid', $seed.file_id, 'C:/aot-test/sample.codemap') -PassThru -NoNewWindow -RedirectStandardOutput "$work\stdout.txt" -RedirectStandardError "$work\stderr.txt"
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Offline compiler timed out' }
+          Get-Content stdout.txt
+          Get-Content stderr.txt
+          if ($p.ExitCode -ne 0) { throw "Offline compiler exit $($p.ExitCode)" }
+          $caches = @(Get-ChildItem out -File)
+          if ($caches.Count -ne 1) { throw 'Expected exactly one generated FXCC cache' }
+          python fex-aot-inspect.py $caches[0].FullName --file-id $seed.file_id
+          if ($LASTEXITCODE -ne 0) { throw 'Generated cache structural validation failed' }
+      - name: Retain smoke-test logs (not cache or game files)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fex-aot-smoke-logs
+          path: |
+            C:/aot-test/stdout.txt
+            C:/aot-test/stderr.txt
+          retention-days: 3

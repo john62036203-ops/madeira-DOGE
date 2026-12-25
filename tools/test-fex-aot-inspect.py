@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Synthetic byte-layout tests; actual cache output tested separately."""
+import importlib.util, pathlib, struct, unittest
+p = pathlib.Path(__file__).with_name("fex-aot-inspect.py")
+s = importlib.util.spec_from_file_location("inspector", p)
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+
+def fixture():
+    header = m.HDR.pack(b"FXCC", 2, m.PIN, 1, 1, 4096, 1, 0, 0x140000000)
+    block = struct.pack("<QQQQ", 0x1000, 16, 1, 0x1000)
+    relocation = struct.pack("<QI", 16, 2) + bytes(36)
+    prefix = header + block + relocation
+    code = bytes.fromhex("1f2003d5") * 1024
+    page = struct.pack("<QQQ", 0x1000, 1, 0x1000)
+    return prefix + bytes((-len(prefix)) % 4096) + code + page
+
+class Tests(unittest.TestCase):
+    def test_valid(self):
+        self.assertEqual(m.inspect(fixture())["blocks"], 1)
+    def test_bad_version(self):
+        b = bytearray(fixture()); b[4] = 3
+        with self.assertRaises(ValueError): m.inspect(b)
+    def test_truncated(self):
+        with self.assertRaises(ValueError): m.inspect(fixture()[:-1])
+    def test_bad_reloc(self):
+        b = bytearray(fixture()); struct.pack_into("<Q", b, m.HDR.size+32, 4096)
+        with self.assertRaises(ValueError): m.inspect(b)
+    def test_bad_back_reference(self):
+        b = bytearray(fixture()); struct.pack_into("<Q", b, len(b)-8, 0x2000)
+        with self.assertRaises(ValueError): m.inspect(b)
+    def test_host_bound(self):
+        b = bytearray(fixture()); struct.pack_into("<Q", b, m.HDR.size+8, 4096)
+        with self.assertRaises(ValueError): m.inspect(b)
+
+if __name__ == "__main__":
+    unittest.main()

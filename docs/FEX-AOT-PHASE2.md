@@ -60,3 +60,23 @@ AOT_TEST_CC=/path/to/x86_64-w64-mingw32-clang python tools/test-fex-aot-seed-map
    Validate generated/loaded/missed counters and full Mac CI; compare a
    synthetic program's correctness across old FEX/JIT, FOZ, and AOT. Then
    package a test build for iPhone validation, not a claimed FPS improvement.
+
+## Actual upstream compiler build and host smoke test
+
+The exact pinned upstream source (including pinned build dependencies) has
+now been built on Linux x86_64 using llvm-mingw 20260421 (Clang 22.1.4),
+CMake 4.5.1 and Ninja 1.13.2. Build target `FEXOfflineCompiler` completed
+204 steps; the produced `FEXOfflineCompiler64.exe` is COFF-ARM64EC
+(machine 0xA641, 4,018,176 bytes), not an iOS executable. The host CPU
+probe must be disabled during cross compilation (`-DTUNE_CPU=none`).
+The upstream Windows target adds a Wine builtin marker and has Windows
+NTDLL imports. Whether it runs on native Windows Arm is a smoke test,
+not an assumption.
+
+The separate developer-only CI workflow builds from the same pin and
+uses a free Windows Arm runner to attempt generation from our synthetic
+PE and CodeMap. It never publishes or modifies the Madeira IPA. The
+`fex-aot-inspect.py` tool checks bounded FXCC v2 structure, pinned FEX hash,
+block/code/page and relocation ranges, and the expected output filename.
+Its six byte-fixture tests passed; passing inspection does not prove
+executability, correct relocation semantics or iOS compatibility.
