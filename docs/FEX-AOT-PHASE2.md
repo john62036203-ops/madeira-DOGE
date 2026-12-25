@@ -326,3 +326,34 @@ flush to the actual existing iOS allocator with validated alias ownership,
 without publishing any invalid cache mapping; ensure codegen identity and
 live PE content are exact, and devise the isolated compiler lifecycle without
 resetting running Wine global state. Full device AOT remains unverified.
+
+### Real staged host execution and corrupt-cache fallback proven
+
+Run 51798437953 (compile 160135775990, generate 160136842226) passed.
+Actual FXCC v2: 119 guest blocks, two guest pages, 24,576 host bytes, 354
+relocations, SHA-256
+`e1dc09b48ef71129a6f2be46ca17a5bae61d970af6d92ff3a5f7566d27fb52bc`.
+All three separately executed matching-pin synthetic processes passed:
+empty-cache ordinary JIT; truncated cache rejected by native preflight and
+ordinary JIT returned the same correct result; valid 50,184-byte file
+accepted, staged finalization completed before publication, three actual
+mapped ARM64 dispatches and correct output/exit. This is real host
+execution, including failure fallback, not iPhone execution.
+
+Added checked iOS pool alias resolver and copy/flush path. Pure tests cover
+strict hex parsing, positive/negative offsets, full 16 KiB native-page
+alignment, disjoint pool intervals, overflow, exact range containment and
+missing/invalid inputs. Normal compilation and ASan/UBSan passed. The temporary
+iOS compile probe now also applies the staged loader code to the actual
+patched source, using `CopyToOwnedRX` only on already-owned FEX executable
+allocations: verified pool bounds/offset from existing WINE_IOS_JIT_* values,
+ordinary source staging outside both aliases, copy through the matching RW
+alias, checked existing NtFlushInstructionCache on RX. Failure precedes any
+lookup publication. The temporary module contains an additional link-only
+marker FEXAOTCopyProbe that owns its own allocation; never called in CI.
+Crucially the iOS ImageTracker cache-import entry is explicitly disabled
+in this diagnostic build: the producer and live image identity gate is not
+finished, so no host FXCC can be loaded on iOS even accidentally. Neither
+diagnostic DLL nor cache file is shipped. Actual iOS allocator/flush behavior
+still needs real device verification and mapped cache lifetime/invalidation
+must be resolved before enabling. Phase1/#950 unchanged.

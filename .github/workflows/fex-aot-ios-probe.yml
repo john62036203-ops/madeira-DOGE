@@ -7,6 +7,10 @@ on:
       - '.github/workflows/fex-aot-ios-probe.yml'
       - 'tools/fex-aot-fxcc-validate.h'
       - 'tools/test-fex-aot-fxcc-validate.cpp'
+      - 'tools/fex-aot-ios-alias.h'
+      - 'tools/fex-aot-ios-copy.h'
+      - 'tools/test-fex-aot-ios-alias.cpp'
+      - 'tools/patch-fex-aot-ios-staged-probe.py'
   workflow_dispatch:
 
 permissions:
@@ -33,6 +37,10 @@ jobs:
           "$RUNNER_TEMP/fxcc-test"
           g++ -std=c++20 -g -O1 -fsanitize=address,undefined tools/test-fex-aot-fxcc-validate.cpp -o "$RUNNER_TEMP/fxcc-san"
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/fxcc-san"
+          g++ -std=c++20 -Wall -Wextra -Werror -O2 tools/test-fex-aot-ios-alias.cpp -o "$RUNNER_TEMP/alias-test"
+          "$RUNNER_TEMP/alias-test"
+          g++ -std=c++20 -g -O1 -fsanitize=address,undefined tools/test-fex-aot-ios-alias.cpp -o "$RUNNER_TEMP/alias-san"
+          ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/alias-san"
       - name: Prepare pinned cross compiler
         shell: bash
         run: |
@@ -94,6 +102,7 @@ jobs:
           # the offline CLI reachable; NEVER invoke it (it resets global
           # configuration, creates an independent CTX and installs handlers).
           # The temporary DLL is NOT the app DLL and is never uploaded.
+          python3 tools/patch-fex-aot-ios-staged-probe.py "$FEX2612_SRC"
           python3 - <<'PYTHON'
           import os
           from pathlib import Path
@@ -119,10 +128,23 @@ jobs:
               '  if (!data) return unsigned(MadeiraAOT::Error::Size);\n'
               '  return unsigned(MadeiraAOT::Validate({data,size},base,imageSize,layout));\n'
               '}\n')
+          # Link marker obtains its own real allocation; never invoked in CI.
+          (module / "FXCCCopyProbe.cpp").write_text(
+              '#include <FEXCore/Utils/AllocatorHooks.h>\n'
+              '#include "../../..' + '/FEXCore/Source/Interface/Core/fex-aot-ios-copy.h"\n'
+              '#include <array>\n'
+              'extern "C" __declspec(dllexport) bool FEXAOTCopyProbe() {\n'
+              '  std::array<std::byte,16384> data{};\n'
+              '  auto* rx = FEXCore::Allocator::VirtualAlloc(data.size(),true);\n'
+              '  if (!rx) return false;\n'
+              '  const bool ok=MadeiraAOT::CopyToOwnedRX(rx,data);\n'
+              '  FEXCore::Allocator::VirtualFree(rx,data.size());\n'
+              '  return ok;\n'
+              '}\n')
           cmake = module / "CMakeLists.txt"
           with cmake.open("a") as f:
               f.write("\n# Temporary CI link probe, not production.\n"
-                      "target_sources(arm64ecfex PRIVATE OfflineLinkProbe.cpp FXCCValidateProbe.cpp)\n"
+                      "target_sources(arm64ecfex PRIVATE OfflineLinkProbe.cpp FXCCValidateProbe.cpp FXCCCopyProbe.cpp)\n"
                       "target_link_libraries(arm64ecfex PRIVATE cpp-optparse)\n")
           PYTHON
           status=0
@@ -133,6 +155,7 @@ jobs:
           grep -F 'IMAGE_FILE_MACHINE_ARM64EC' logs/ios-embedded-header.txt
           grep -F 'Name: FEXOfflineCompilerLinkProbe' logs/ios-embedded-header.txt
           grep -F 'Name: FEXAOTValidateProbe' logs/ios-embedded-header.txt
+          grep -F 'Name: FEXAOTCopyProbe' logs/ios-embedded-header.txt
           sha256sum "$FEX2612_BUILD/Bin/libarm64ecfex.dll" | tee logs/ios-embedded-sha256.txt
           # Cross-build success is only a compatibility gate, not evidence of
           # correct Apple-silicon code generation or an executable cache.
