@@ -151,3 +151,33 @@ writes, misaligned/out-of-bounds full relocation widths and unsupported mapped
 relocation kinds. This does not patch or enable Madeira's live runtime, FOZ or
 existing release. Regenerate from the original fixture; never execute or salvage
 the previous invalid cache. Actual structural and execution parity remain gates.
+
+### Verified raw mapped-cache contents; host execution gate
+
+Run 51761736613 passed both compiler and generation jobs. The archived synthetic
+FXCC output is 50,176 bytes, SHA-256
+`f82644db5bd1f192680cd21cfe98b80aff2412bfd6f28f3fc48cb6059dd71d0b`.
+All 351 relocations now pass strict order, full-width, and nonoverlap checks.
+Independent decoding of the actual serialized bytes confirms all 25 named
+symbol literals are zero, all 102 guest RIP literals equal serialized base plus
+relative RIP, and all 224 MOV-wide sequences reconstruct the same expected
+64-bit values in their specified registers. All guest-page back-references
+match the forward mappings (103 and 21 entries across two pages).
+The synthetic-value verifier is deliberately restricted to the known fixture,
+not a generic cache loader. Fourteen unit tests pass; the same verifier passed
+on this actual retained cache.
+
+The next CI gate builds arm64ecfex at the exact same source pin, restoring the
+offline-only JIT relocation patch before runtime compilation. It adds a
+developer-only runtime marker and a mapped-cache dispatch marker. The fixture
+checks a computed return value, prints a distinctive success marker and exits.
+The same runner, binary, cache-generation codegen options and pinned runtime
+run it first with an empty mapped-cache directory, then with only the newly
+generated, identity-checked synthetic FXCC file. FOZ is disabled in both
+cases. The gate requires the pinned runtime marker, correct guest result, a
+cache load for this fixture and evidence of a mapped dispatch. The isolated
+CI runner's installed DLL is temporarily replaced and restored; no user Wine
+prefix or Madeira release is changed. CodeGen configuration/CPU/ABI identity
+still needs robust production namespacing; config ID 0 is only safe for this
+closed synthetic experiment. Host runtime success alone cannot establish
+iOS executable mapping support or game performance.

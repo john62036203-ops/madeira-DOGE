@@ -107,13 +107,51 @@ jobs:
           llvm-readobj --file-headers build/Bin/FEXOfflineCompiler64.exe | tee compiler-header.txt
           grep -F 'IMAGE_FILE_MACHINE_ARM64EC' compiler-header.txt
           cp build/Bin/FEXOfflineCompiler64.exe ../artifact/
+      - name: Build matching-pin instrumented ARM64EC runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd aot-compiler
+          # Never carry the offline-only relocation adjustment into the runtime.
+          git -C FEX restore -- FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/CodeCache.cpp
+          python3 - <<'PY_RUNTIME'
+          from pathlib import Path
+          p = Path("FEX/Source/Windows/ARM64EC/Module.cpp")
+          s = p.read_text()
+          old = "  FEX::Windows::Logging::Init();"
+          new = old + '\n  LogMan::Msg::IFmt("AOT parity runtime: pinned 76adaa0f");'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          p = Path("FEX/FEXCore/Source/Interface/Core/Core.cpp")
+          s = p.read_text()
+          old = """  if (auto HostCode = Thread->LookupCache->FindBlock(Thread, GuestRIP)) {
+              return HostCode;
+            }"""
+          new = """  if (auto HostCode = Thread->LookupCache->FindBlock(Thread, GuestRIP)) {
+              if (CodeCache.IsAddressInMappedCodeBuffer(HostCode)) {
+                LogMan::Msg::IFmt("AOT parity mapped dispatch: guest={:#x} host={:#x}", GuestRIP, HostCode);
+              }
+              return HostCode;
+            }"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY_RUNTIME
+          git -C FEX diff --check
+          cmake --build build --target arm64ecfex -j 4
+          mapfile -t dlls < <(find build -type f -name 'libarm64ecfex.dll')
+          test "${#dlls[@]}" -eq 1
+          llvm-readobj --file-headers "${dlls[0]}" | tee runtime-header.txt
+          grep -F 'IMAGE_FILE_MACHINE_ARM64EC' runtime-header.txt
+          cp "${dlls[0]}" ../artifact/libarm64ecfex.dll
+          sha256sum ../artifact/libarm64ecfex.dll
       - name: Generate self-owned synthetic PE and seed map
         shell: bash
         run: |
           set -euo pipefail
           cat > artifact/sample.c <<'EOF'
           __attribute__((noinline)) int sample(int x) { volatile int v=x+1; return v*3; }
-          int main(void) { return sample(3)==12 ? 0 : 1; }
+          #include <stdio.h>
+          int main(void) { if (sample(3)!=12) return 1; puts("AOT parity sample OK"); return 0; }
           EOF
           x86_64-w64-mingw32-clang -O2 artifact/sample.c -o artifact/sample.exe
           python3 tools/fex-aot-seed-map.py artifact/sample.exe --windows-path 'C:\aot-test\sample.exe' --output artifact/sample.codemap --max-seeds 32 | tee artifact/seed.json
@@ -175,11 +213,14 @@ jobs:
           export WINEDLLOVERRIDES="mscoree,mshtml="
           export WINEDEBUG="+seh"
           export HODLL64=libarm64ecfex.dll
+          export FEX_ENABLECODECACHINGWIP=1 FEX_DISKCACHE=0 FEX_SILENTLOG=0
+          export FEX_APP_CONFIG_LOCATION='C:\aot-test\config\'
+          export FEX_APP_CACHE_LOCATION='C:\aot-test\parity\'
           mkdir -p logs
           # Use a clean, disposable prefix; don't install a game or run guest PE.
           timeout 90s xvfb-run -a wineboot -u > logs/wineboot.txt 2>&1 || { tail -80 logs/wineboot.txt; exit 1; }
           WORK="$WINEPREFIX/drive_c/aot-test"
-          mkdir -p "$WORK/out"
+          mkdir -p "$WORK/out" "$WORK/config" "$WORK/parity/cache"
           cp smoke/* "$WORK/"
           cd "$WORK"
           file_id=$(python3 -c 'import json; print(json.load(open("seed.json"))["file_id"])')
@@ -211,7 +252,49 @@ jobs:
           cp -- "${caches[0]}" "$GITHUB_WORKSPACE/synthetic-fxcc/"
           sha256sum "${caches[0]}"
           python3 -c 'import struct,sys; b=open(sys.argv[1],"rb").read(56); print("FXCC header:", struct.unpack("<4sI20sIIIIIQ",b))' "${caches[0]}"
-          python3 fex-aot-inspect.py "${caches[0]}" --file-id "$file_id"
+          python3 fex-aot-inspect.py "${caches[0]}" --file-id "$file_id" --verify-synthetic-values
+      - name: Execute only the self-built fixture with matching pinned runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WINEPREFIX="$RUNNER_TEMP/fex-parity-wine"
+          export WINEDLLOVERRIDES="mscoree,mshtml="
+          export HODLL64=libarm64ecfex.dll
+          export FEX_ENABLECODECACHINGWIP=1 FEX_DISKCACHE=0 FEX_SILENTLOG=0
+          export FEX_APP_CONFIG_LOCATION='C:\aot-test\config\'
+          export FEX_APP_CACHE_LOCATION='C:\aot-test\parity\'
+          export WINEDEBUG="+seh"
+          # The runner is disposable; the installed Hangover unix helper stays
+          # unchanged. Replace just the known ARM64EC DLL in this runner, not
+          # any user installation, and verify the instrumented runtime marker.
+          mapfile -t paths < <(dpkg-query -L hangover-libarm64ecfex | grep '/aarch64-windows/libarm64ecfex.dll$')
+          test "${#paths[@]}" -eq 1
+          test -f "${paths[0]}"
+          cp "${paths[0]}" "$RUNNER_TEMP/original-libarm64ecfex.dll"
+          trap 'sudo install -m 755 "$RUNNER_TEMP/original-libarm64ecfex.dll" "${paths[0]}"' EXIT
+          sudo install -m 755 smoke/libarm64ecfex.dll "${paths[0]}"
+          cmp smoke/libarm64ecfex.dll "${paths[0]}"
+          timeout 90s xvfb-run -a wineboot -u > logs/parity-wineboot.txt 2>&1 || { tail -80 logs/parity-wineboot.txt; exit 1; }
+          WORK="$WINEPREFIX/drive_c/aot-test"
+          mkdir -p "$WORK/config" "$WORK/parity/cache"
+          cp smoke/sample.exe "$WORK/"
+          python3 -c 'import hashlib,json; assert hashlib.sha256(open("smoke/sample.exe","rb").read()).hexdigest()==json.load(open("smoke/seed.json"))["sha256"]'
+          file_id=$(python3 -c 'import json; print(json.load(open("smoke/seed.json"))["file_id"])')
+          cache="synthetic-fxcc/sample.exe-$file_id-0000000000000000"
+          test -f "$cache" && test ! -L "$cache"
+          python3 smoke/fex-aot-inspect.py "$cache" --file-id "$file_id" --verify-synthetic-values
+          # Same binary, codegen settings, backend and machine for both runs;
+          # baseline has no mapped file and FOZ is disabled. Separate processes.
+          timeout 90s xvfb-run -a wine 'C:\aot-test\sample.exe' > logs/parity-control.txt 2>&1 || { tail -100 logs/parity-control.txt; exit 1; }
+          grep -F 'AOT parity runtime: pinned 76adaa0f' logs/parity-control.txt
+          grep -F 'AOT parity sample OK' logs/parity-control.txt
+          ! grep -F 'AOT parity mapped dispatch:' logs/parity-control.txt
+          cp -- "$cache" "$WORK/parity/cache/"
+          timeout 90s xvfb-run -a wine 'C:\aot-test\sample.exe' > logs/parity-mapped.txt 2>&1 || { tail -100 logs/parity-mapped.txt; exit 1; }
+          grep -F 'AOT parity runtime: pinned 76adaa0f' logs/parity-mapped.txt
+          grep -F "Loaded cache: sample.exe-$file_id" logs/parity-mapped.txt
+          grep -F 'AOT parity mapped dispatch:' logs/parity-mapped.txt
+          grep -F 'AOT parity sample OK' logs/parity-mapped.txt
       - name: Retain smoke-test logs only
         uses: actions/upload-artifact@v4
         if: always()

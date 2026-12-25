@@ -17,6 +17,19 @@ def fixture():
 class Tests(unittest.TestCase):
     def test_valid(self):
         self.assertEqual(m.inspect(fixture())["blocks"], 1)
+    def test_synthetic_move(self):
+        words = (0xd2860406, 0xf2ab22c6, 0xf2cffec6, 0xd503201f)
+        data = struct.pack("<IIII", *words)
+        self.assertEqual(m.synthetic_move_value(data, 0, 6), 0x7ff659163020)
+        with self.assertRaisesRegex(ValueError, "wrong register"):
+            m.synthetic_move_value(data, 0, 7)
+    def test_synthetic_literal(self):
+        b = bytearray(fixture())
+        struct.pack_into("<Q", b, 4096 + 16, 0x140000000)
+        self.assertEqual(m.inspect(b, True)["relocations"], 1)
+        b[4096+16] = 1
+        with self.assertRaisesRegex(ValueError, "wrong serialized relocation"):
+            m.inspect(b, True)
     def test_bad_version(self):
         b = bytearray(fixture()); b[4] = 3
         with self.assertRaises(ValueError): m.inspect(b)
