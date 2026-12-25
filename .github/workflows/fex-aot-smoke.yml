@@ -67,6 +67,35 @@ jobs:
           assert s.count(old) == 1
           p.write_text(s.replace(old, new))
           PY
+          # This compiler only writes mapped FXCC caches. Upstream emits each
+          # unit into a zero-based temporary buffer, then migrates it without
+          # rebasing relocation offsets. Keep FOZ runtime code untouched.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp")
+          s = p.read_text()
+          old = "    CodeData.HostCodeOffset = CodeData.BlockBegin - CurrentCodeBuffer->GetBufferBase();"
+          new = old + """
+              // Offline FXCC wants shared CodeBuffer offsets, not unit offsets.
+              for (size_t I = PrevNumAllocations; I < Relocations.size(); ++I) {
+                auto& R = Relocations[I];
+                LOGMAN_THROW_A_FMT(R.Header.Offset < CodeData.Size, "AOT smoke relocation outside emitted unit");
+                R.Header.Offset += CodeData.HostCodeOffset;
+              }"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          p = Path("FEX/FEXCore/Source/Interface/Core/CodeCache.cpp")
+          s = p.read_text()
+          old = "  auto Relocations = Thread.CPUBackend->TakeRelocations(SourceBinary.FileStartVA);"
+          new = old + """
+            // Lazy mapped-cache finalization depends on ordered offsets, including
+            // the first and last relocation of a page.
+            std::ranges::sort(Relocations, [](const auto& A, const auto& B) {
+              return A.Header.Offset < B.Header.Offset;
+            });"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY
           git -C FEX diff --check
           cmake -S FEX -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/FEX/Data/CMake/toolchain_mingw.cmake" \
@@ -199,3 +228,4 @@ jobs:
           path: synthetic-fxcc/
           retention-days: 3
           if-no-files-found: ignore
+

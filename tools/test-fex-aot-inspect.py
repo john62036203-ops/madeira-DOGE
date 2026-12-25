@@ -34,6 +34,28 @@ class Tests(unittest.TestCase):
         struct.pack_into("<QI", b, m.HDR.size+32, 64, 2)
         struct.pack_into("<QI", b, m.HDR.size+32+48, 16, 2)
         with self.assertRaisesRegex(ValueError, "unsorted offset 0x10 after 0x40"): m.inspect(b)
+    def test_reloc_overlap(self):
+        b = bytearray(fixture())
+        struct.pack_into("<I", b, 40, 2)
+        struct.pack_into("<QI", b, m.HDR.size+32, 64, 3)
+        struct.pack_into("<QI", b, m.HDR.size+32+48, 76, 2)
+        with self.assertRaisesRegex(ValueError, "overlapping offset"):
+            m.inspect(b)
+    def test_reloc_width(self):
+        b = bytearray(fixture())
+        struct.pack_into("<QI", b, m.HDR.size+32, 4092, 2)
+        with self.assertRaisesRegex(ValueError, "outside code"):
+            m.inspect(b)
+    def test_foz_only_kind_rejected(self):
+        b = bytearray(fixture())
+        struct.pack_into("<I", b, m.HDR.size+32+8, 7)
+        with self.assertRaisesRegex(ValueError, "invalid type 0x7"):
+            m.inspect(b)
+    def test_named_symbol_rejected(self):
+        b = bytearray(fixture())
+        struct.pack_into("<QII", b, m.HDR.size+32, 16, 0, 1)
+        with self.assertRaisesRegex(ValueError, "unknown named symbol"):
+            m.inspect(b)
     def test_bad_back_reference(self):
         b = bytearray(fixture()); struct.pack_into("<Q", b, len(b)-8, 0x2000)
         with self.assertRaises(ValueError): m.inspect(b)
@@ -43,3 +65,4 @@ class Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

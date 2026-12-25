@@ -132,3 +132,22 @@ continues to reject all previously invalid inputs. The pinned upstream
 SaveData writes raw 48-byte Relocation records, and LoadCache groups them
 by host page with upper_bound; we must not remove ordering/bounds checks
 merely to accept this output. No game data, IPA or runtime changes.
+
+
+### Mapped-cache relocation offset regression (developer smoke only)
+
+Run 51753876203 retained the actual 50,176-byte synthetic FXCC-v2 output (SHA-256
+`71f8f593fedccbfcdc7a4271af0054503ec91aa2a55aae25b9ea69c4a148af08`). It contains
+118 guest block mappings, 24,576 bytes of host code and 351 relocations. All relocation
+kinds are mapped-cache types 0/2/3, but offsets repeat and range only from 0x1c to
+0x12b8; 23 same-page inversions and one cross-page inversion. The failure is not a
+different struct size or an overly strict decoder. In the pinned JIT.cpp,
+EmitJITCode writes into a zero-based temporary buffer and migrates to the shared
+CodeBuffer without adjusting the newly emitted relocation offsets; SaveData then
+uses these offsets against the entire shared buffer. The developer-only smoke
+compiler now rebases just the new unit's relocations at migration by HostCodeOffset,
+then sorts them before mapped FXCC serialization. Its inspector rejects overlapping
+writes, misaligned/out-of-bounds full relocation widths and unsupported mapped
+relocation kinds. This does not patch or enable Madeira's live runtime, FOZ or
+existing release. Regenerate from the original fixture; never execute or salvage
+the previous invalid cache. Actual structural and execution parity remain gates.

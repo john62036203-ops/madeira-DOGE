@@ -42,15 +42,26 @@ def inspect(data):
     if pos + relocs * 48 > len(data):
         raise ValueError("truncated relocation table")
     last = -1
+    last_end = 0
     for index in range(relocs):
         off, kind = struct.unpack_from("<QI", data, pos)
-        if kind > 7:
+        # Mapped FXCC supports only these four types; FOZ supports more.
+        if kind > 3:
             raise ValueError(f"relocation {index}/{relocs} at file {pos:#x}: invalid type {kind:#x}, offset {off:#x}")
-        if off >= code_size:
+        width = 8 if kind in (0, 2) else 16
+        if off >= code_size or off + width > code_size or off % 4:
             raise ValueError(f"relocation {index}/{relocs} at file {pos:#x}: offset {off:#x} outside code {code_size:#x}, type {kind}")
         if off < last:
             raise ValueError(f"relocation {index}/{relocs} at file {pos:#x}: unsorted offset {off:#x} after {last:#x}, type {kind}")
+        if off < last_end:
+            raise ValueError(f"relocation {index}/{relocs}: overlapping offset {off:#x}, previous end {last_end:#x}")
+        if kind == 0 and struct.unpack_from("<I", data, pos + 12)[0] != 0:
+            raise ValueError(f"relocation {index}/{relocs}: unknown named symbol")
+        reg = struct.unpack_from("<I", data, pos + 12)[0] if kind == 1 else data[pos + 12]
+        if kind in (1, 3) and reg > 30:
+            raise ValueError(f"relocation {index}/{relocs}: invalid register")
         last = off
+        last_end = off + width
         pos += 48
     pos = (pos + PAGE - 1) & -PAGE
     if pos + code_size > len(data):
@@ -94,3 +105,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
