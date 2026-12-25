@@ -257,3 +257,41 @@ and verified mapped ranges, omit subfloor-dependent blocks or explicitly
 validate all their address dependencies, and preserve the established
 iOS JIT allocator and invalidation rules. A successful link does not imply
 the CLI is safe to invoke; its lifecycle must be redesigned before that.
+
+### Embedded offline compiler link passed; bounded native preflight
+
+Run 51783776392 completed successfully. Build log shows the real ARM64EC
+module links with all offline-compiler code retained through
+`FEXOfflineCompilerLinkProbe` (temporary module SHA-256
+`ae4608ae685d1a6d31d0918bb0c3985cf7c11b4e714776a1e64f0e5998681204`).
+This resolves the known 15 standalone linkage errors without stubs. Neither
+the CLI nor any iOS AOT code was executed. Production Release #950 is unchanged.
+
+The upstream pinned CodeCache::LoadCache initially memcpy's the header and
+walks attacker-/corruption-controlled counts without span bounds checks.
+EnableLoadedSection publishes mappings before finalization, and the Windows
+ImageTracker currently maps the source file executable. None of that is a
+safe direct integration for iOS.
+
+Added `tools/fex-aot-fxcc-validate.h`, a native C++20 read-only preflight
+for the deliberately narrow initial FXCC v2 subset. It checks exact pinned
+format and image-relative bounds, overflow, host code and relocation offsets,
+only synthetic-proven relocation kinds 0/2/3 (no named thunks or patchable
+data), bounded aggregate page references, exact bidirectional page membership,
+truncations and trailing bytes. Restricts initial file/code sizes to 16/8 MiB;
+the caller supplies exact byte length and validated image size/base. No code
+allocation, relocation, publication, or execution is performed. Structure
+does not prove trusted producer, codegen equivalence, or byte identity.
+
+Native tests cover valid synthetic layout, malformed records, all 8,216
+truncations, 4,000 deterministic random mutations and a true retained
+compiler-generated 118-entry/351-relocation FXCC fixture (local test only,
+no executable bytes committed). Normal -Wall/-Wextra/-Werror and ASan/UBSan
+passed (LeakSanitizer disabled in sandbox). CI runs both native tests and
+cross-compiles this real validator in the temporary exact iOS runtime module
+with a second link-only marker `FEXAOTValidateProbe`. No production code is
+loaded or published. Next: use a bounded non-executable read path with exact
+file length, producer manifest and live image identity; validate before
+allocating/copying/publishing. Continue the same-context compiler integration
+separately, using bounded prewarming if portable fully persisted code cannot
+be made safe. No fake AOT toggle.
