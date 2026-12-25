@@ -67,10 +67,50 @@ jobs:
           status=0
           cmake --build "$FEX2612_BUILD" --target FEXOfflineCompiler -j 4 > logs/ios-offline-compiler.txt 2>&1 || status=$?
           tail -100 logs/ios-offline-compiler.txt
+          printf '%s\n' "$status" > logs/standalone-link-status.txt
+          if [[ "$status" -ne 0 ]]; then
+            # Require known iOS host dependency failure, not an unrelated build error.
+            grep -F 'undefined symbol: IosSubfloorEnum' logs/ios-offline-compiler.txt
+            grep -F 'undefined symbol: FEXCore::DualMap::WriteOffset' logs/ios-offline-compiler.txt
+          fi
+      - name: Link offline compiler code into the real runtime (link-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
+          # No host emulation or fake symbols: use the actual module's own
+          # alias, allocator, diagnostics and translation implementations.
+          # Export a deliberately non-production link marker solely to keep
+          # the offline CLI reachable; NEVER invoke it (it resets global
+          # configuration, creates an independent CTX and installs handlers).
+          # The temporary DLL is NOT the app DLL and is never uploaded.
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          root = Path(os.environ["FEX2612_SRC"])
+          source = root / "Source/Tools/FEXOfflineCompiler/Main.cpp"
+          if not source.is_file():
+              source = root / "Source/Windows/FEXOfflineCompiler/Main.cpp"
+          text = source.read_text()
+          anchor = 'int main(int argc, char** argv) {'
+          assert text.count(anchor) == 1, "offline CLI entry moved"
+          text = text.replace(anchor, 'extern "C" __declspec(dllexport) int FEXOfflineCompilerLinkProbe(int argc, char** argv) {')
+          module = root / "Source/Windows/ARM64EC"
+          (module / "OfflineLinkProbe.cpp").write_text(text)
+          cmake = module / "CMakeLists.txt"
+          with cmake.open("a") as f:
+              f.write("\n# Temporary CI link probe, not production.\n"
+                      "target_sources(arm64ecfex PRIVATE OfflineLinkProbe.cpp)\n"
+                      "target_link_libraries(arm64ecfex PRIVATE cpp-optparse)\n")
+          PYTHON
+          status=0
+          cmake --build "$FEX2612_BUILD" --target arm64ecfex -j 4 > logs/ios-embedded-link.txt 2>&1 || status=$?
+          tail -100 logs/ios-embedded-link.txt
           test "$status" -eq 0
-          llvm-readobj --file-headers "$FEX2612_BUILD/Bin/FEXOfflineCompiler64.exe" | tee logs/ios-offline-header.txt
-          grep -F 'IMAGE_FILE_MACHINE_ARM64EC' logs/ios-offline-header.txt
-          sha256sum "$FEX2612_BUILD/Bin/FEXOfflineCompiler64.exe" | tee logs/ios-offline-sha256.txt
+          llvm-readobj --file-headers --coff-exports "$FEX2612_BUILD/Bin/libarm64ecfex.dll" | tee logs/ios-embedded-header.txt
+          grep -F 'IMAGE_FILE_MACHINE_ARM64EC' logs/ios-embedded-header.txt
+          grep -F 'Name: FEXOfflineCompilerLinkProbe' logs/ios-embedded-header.txt
+          sha256sum "$FEX2612_BUILD/Bin/libarm64ecfex.dll" | tee logs/ios-embedded-sha256.txt
           # Cross-build success is only a compatibility gate, not evidence of
           # correct Apple-silicon code generation or an executable cache.
       - uses: actions/upload-artifact@v4

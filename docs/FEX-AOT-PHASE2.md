@@ -228,3 +228,32 @@ patched tree's FEXOfflineCompiler target. The goal is to establish actual
 compile/link compatibility and expose concrete missing iOS runtime
 dependencies before changing codegen or the mapped loader. The probe runs
 no cache on the phone, uploads diagnostics only, and does not touch Release.
+
+### Real iOS runtime builds; standalone compiler requires runtime services
+
+Run 51776724184 cross-built the exact production iOS FEX-2612 DLL with all
+35 overlays and disk-cache checks passing. Source diff SHA-256:
+`87af67a43f920d1a352c623d59756bb0163dd27aacad1dc2a6ae17587956496a`;
+DLL SHA-256:
+`9d266055451a71b2dc566b3a4741b4d86f6ac42ebfdd7e8da54dd00aee47534a`.
+The offline compiler compiled but failed to link: 15 unresolved symbols
+include real subfloor mapping queries (IosSubfloorEnum, IosSubfloorToReal,
+IosSubfloorWindowForCode), IosJitReverseTranslate, the Mono bridge,
+DualMap::WriteOffset, and trace diagnostics. These are not optional dummy
+functions: the iOS frontend actually uses subfloor mappings during decoding
+and IR generation. In particular, its IosXl.Low, Size, and Delta become
+immediate IR constants, so merely matching the CPU flags and PE SHA cannot
+establish cross-process AOT validity for these blocks.
+
+Next link-only gate compiles the upstream offline CLI into the actual
+runtime DLL using its own real symbol implementations, with a temporary
+export to preserve the full link path. This is a disposable CI experiment:
+the CLI resets global configuration, creates a separate context and
+installs exception handlers and is **never called** inside the module.
+There is no production change or cache execution. It determines whether
+a compiler path can share the production codegen without fabricated
+alias state. A real integration must use the live initialized context
+and verified mapped ranges, omit subfloor-dependent blocks or explicitly
+validate all their address dependencies, and preserve the established
+iOS JIT allocator and invalidation rules. A successful link does not imply
+the CLI is safe to invoke; its lifecycle must be redesigned before that.
