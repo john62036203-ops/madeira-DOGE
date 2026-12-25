@@ -387,3 +387,30 @@ to generalize to arbitrary images: need actual mapping-generation lifetime
 protection, concurrency, strict identity, memory/time limits, appropriate
 safe scheduling point and persistence before game integration. It is only
 in the disposable host CI path; no iOS code generated/shipped from it.
+
+### Same-context precompilation genuinely executed; test persistent FOZ reuse
+
+Run 51813254961 (compile 160182935380, generate 160183563796) passed.
+The self-built PE's exported seed RVA 0x1420 was compiled using the actual
+already initialized thread/context, guest 0x7ff6ada71420, nonzero host
+0x7ffed7fa0004, followed by AOT parity sample OK. No mapped or FOZ cache
+was enabled for this seed run. The no-file, malformed FXCC fallback and
+valid staged FXCC mapped-dispatch controls also passed again. This is
+evidence the live seed producer works on the pinned host without resetting
+configuration, not a claim that it already runs in the user's iPhone.
+
+Next experiment tests persistent seed reuse using actual upstream FOZ
+rather than serializing a running context's entire mixed-image JIT buffer.
+Two distinct independent guest processes run the exact same owned binary
+and codegen settings, FXCC mapping explicitly disabled, a dedicated bounded
+file-backed FOZ directory, anonymous cache and memory LRU off. Cold run
+requires a genuine fresh compile marker for the designated seed and a
+non-empty FOZ database. Warm run requires the actual successful disk-cache
+hit branch for that same seed (not just a loaded DB), no fresh compile for
+it, and correct guest output. All previous baseline/malformed/mapped
+controls are retained. This tests a distinct profile-assisted hybrid
+producer and persistence path, which could be suitable on iOS through
+the existing Phase 1 cache implementation; it does not turn FOZ into full
+offline AOT or show a speedup. For external persistent FXCC with iOS codegen,
+producer/real live image/alias identity and safe cache lifetime remain
+unresolved. Do not enable imported host cache on the phone.

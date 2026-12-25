@@ -16,6 +16,7 @@ s=s[:at]+'''#if defined(_WIN32) && defined(_M_ARM64EC) && !defined(FEX_IOS_HOST)
   // its working decoder yet. Nested CompileBlock uses the real existing
   // thread/context and the normal lock/allocator/publication lifecycle.
   static std::atomic<bool> Attempted {false};
+  static std::atomic<uint64_t> LiveSeedTarget {0};
   if (!Attempted.load(std::memory_order_relaxed)) {
     const char* SeedText = getenv("FEX_MADEIRA_TEST_PREWARM_RVA");
     if (SeedText && *SeedText) {
@@ -38,6 +39,7 @@ s=s[:at]+'''#if defined(_WIN32) && defined(_M_ARM64EC) && !defined(FEX_IOS_HOST)
                        CheckIfBlockIsCacheable(*Thread, Seed, MaxInst);
           }
           if (Eligible) {
+            LiveSeedTarget.store(Seed, std::memory_order_relaxed);
             const auto Host = CompileBlock(Frame, Seed, MaxInst);
             if (Host) {
               LogMan::Msg::IFmt("AOT live seed compiled on existing context: rva={:#x} guest={:#x} host={:#x}", RVA, Seed, Host);
@@ -52,5 +54,24 @@ s=s[:at]+'''#if defined(_WIN32) && defined(_M_ARM64EC) && !defined(FEX_IOS_HOST)
 #endif
 
 '''+s[at:]
+# Exact seed identity is tagged before nested CompileBlock, so these
+# distinguish actual FOZ lookup success from fresh translation.
+old = "        FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedDiskCacheHitCount, 1);"
+assert s.count(old)==1
+s=s.replace(old, old+"""
+#if defined(_WIN32) && defined(_M_ARM64EC) && !defined(FEX_IOS_HOST)
+        if (GuestRIP == LiveSeedTarget.load(std::memory_order_relaxed)) {
+          LogMan::Msg::IFmt("AOT live seed FOZ hit: guest={:#x}", GuestRIP);
+        }
+#endif""", 1)
+old = "  auto [CompiledCode, DebugData, StartAddr, Length, NeedsAddGuestCodeRanges] = CompileCode(Thread, GuestRIP, MaxInst);"
+assert s.count(old)==1
+s=s.replace(old, """
+#if defined(_WIN32) && defined(_M_ARM64EC) && !defined(FEX_IOS_HOST)
+  if (GuestRIP == LiveSeedTarget.load(std::memory_order_relaxed)) {
+    LogMan::Msg::IFmt("AOT live seed fresh compile: guest={:#x}", GuestRIP);
+  }
+#endif
+"""+old,1)
 p.write_text(s)
 print("live seed smoke hook applied to pinned host Core.cpp")

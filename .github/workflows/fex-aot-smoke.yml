@@ -309,6 +309,31 @@ jobs:
           grep -F 'AOT live seed compiled on existing context:' logs/parity-live-seed.txt
           grep -F 'AOT parity sample OK' logs/parity-live-seed.txt
           ! grep -F 'AOT parity mapped dispatch:' logs/parity-live-seed.txt
+          # Persistence experiment: generate and then consume the same seed
+          # via the real existing FOZ cache in two independent processes.
+          # Mapped FXCC is explicitly off in both; identical runtime options.
+          mkdir -p "$WORK/seed-foz"
+          seed_foz_run() {
+            FEX_ENABLECODECACHINGWIP=0 FEX_DISKCACHE=1 \
+              FEX_DISKCACHEPATH='C:\aot-test\seed-foz\' FEX_DISKCACHEFILEMAPPING=0 \
+              FEX_DISKCACHEANONCACHING=0 FEX_DISKCACHEMEMORYSIZE=0 \
+              FEX_DISKCACHEPRUNESTALEENTRIES=0 FEX_DISKCACHEMAXFILESIZE=16777216 \
+              FEX_MADEIRA_TEST_PREWARM_RVA=$(cat smoke/prewarm-rva.txt) \
+              timeout 90s xvfb-run -a wine 'C:\aot-test\sample.exe' > "$1" 2>&1
+          }
+          seed_foz_run logs/parity-seed-foz-cold.txt || { tail -100 logs/parity-seed-foz-cold.txt; exit 1; }
+          grep -F 'AOT live seed fresh compile:' logs/parity-seed-foz-cold.txt
+          grep -F 'AOT live seed compiled on existing context:' logs/parity-seed-foz-cold.txt
+          grep -F 'AOT parity sample OK' logs/parity-seed-foz-cold.txt
+          ! grep -F 'AOT live seed FOZ hit:' logs/parity-seed-foz-cold.txt
+          find "$WORK/seed-foz" -type f -name '*.foz' -size +16c -print | tee logs/parity-seed-foz-files.txt
+          test -s logs/parity-seed-foz-files.txt
+          seed_foz_run logs/parity-seed-foz-warm.txt || { tail -100 logs/parity-seed-foz-warm.txt; exit 1; }
+          grep -F 'AOT live seed FOZ hit:' logs/parity-seed-foz-warm.txt
+          grep -F 'AOT live seed compiled on existing context:' logs/parity-seed-foz-warm.txt
+          grep -F 'AOT parity sample OK' logs/parity-seed-foz-warm.txt
+          ! grep -F 'AOT live seed fresh compile:' logs/parity-seed-foz-warm.txt
+          ! grep -F 'AOT parity mapped dispatch:' logs/parity-seed-foz-warm.txt
           # Negative: exact same identity-qualified filename, but truncated
           # bytes. Must reject before allocation and run correctly via JIT.
           bad="$WORK/parity/cache/$(basename "$cache")"
