@@ -172,6 +172,16 @@ jobs:
           shopt -s nullglob
           caches=(out/*)
           test "${#caches[@]}" -eq 1
+          # Retain only the bounded output of the self-built sample, even if
+          # the decoder rejects it. Never publish a game-derived cache.
+          test -f "${caches[0]}"
+          test ! -L "${caches[0]}"
+          test "$(stat -c '%s' "${caches[0]}")" -le 67108864
+          test "$(basename "${caches[0]}")" = "sample.exe-$file_id-0000000000000000"
+          mkdir -p "$GITHUB_WORKSPACE/synthetic-fxcc"
+          cp -- "${caches[0]}" "$GITHUB_WORKSPACE/synthetic-fxcc/"
+          sha256sum "${caches[0]}"
+          python3 -c 'import struct,sys; b=open(sys.argv[1],"rb").read(56); print("FXCC header:", struct.unpack("<4sI20sIIIIIQ",b))' "${caches[0]}"
           python3 fex-aot-inspect.py "${caches[0]}" --file-id "$file_id"
       - name: Retain smoke-test logs only
         uses: actions/upload-artifact@v4
@@ -179,5 +189,13 @@ jobs:
         with:
           name: fex-aot-smoke-logs
           path: logs/
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Retain self-built fixture cache for read-only inspection
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fex-aot-synthetic-fxcc
+          path: synthetic-fxcc/
           retention-days: 3
           if-no-files-found: ignore

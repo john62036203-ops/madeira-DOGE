@@ -118,3 +118,17 @@ adds flushed boot markers and verifies the tool can print usage before
 attempting the synthetic PE. It does not patch the Madeira iOS runtime,
 loosen cache validation or modify the IPA. The smoke tool now has a
 local diagnostic source patch on top of the pinned upstream revision.
+
+Run 51746138924 confirmed the config initialization fix: both ARM probes,
+the offline compiler startup markers, and its usage command passed. The
+actual synthetic x64 fixture produced a cache file after visiting 25 seed
+entries. The compiler's log reports success, including recovery of an
+overcommit access violation via its vectored handler. Independent FXCC
+inspection rejected the relocation table. Therefore this is real generated
+output, not yet validated code. The prior workflow retained logs only, so
+the next run retains the bounded synthetic cache even on inspection failure
+and distinguishes invalid relocation kinds, offsets and ordering. It
+continues to reject all previously invalid inputs. The pinned upstream
+SaveData writes raw 48-byte Relocation records, and LoadCache groups them
+by host page with upper_bound; we must not remove ordering/bounds checks
+merely to accept this output. No game data, IPA or runtime changes.

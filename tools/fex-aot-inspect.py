@@ -42,10 +42,14 @@ def inspect(data):
     if pos + relocs * 48 > len(data):
         raise ValueError("truncated relocation table")
     last = -1
-    for _ in range(relocs):
+    for index in range(relocs):
         off, kind = struct.unpack_from("<QI", data, pos)
-        if off < last or off >= code_size or kind > 7:
-            raise ValueError("invalid relocation offset/type")
+        if kind > 7:
+            raise ValueError(f"relocation {index}/{relocs} at file {pos:#x}: invalid type {kind:#x}, offset {off:#x}")
+        if off >= code_size:
+            raise ValueError(f"relocation {index}/{relocs} at file {pos:#x}: offset {off:#x} outside code {code_size:#x}, type {kind}")
+        if off < last:
+            raise ValueError(f"relocation {index}/{relocs} at file {pos:#x}: unsorted offset {off:#x} after {last:#x}, type {kind}")
         last = off
         pos += 48
     pos = (pos + PAGE - 1) & -PAGE

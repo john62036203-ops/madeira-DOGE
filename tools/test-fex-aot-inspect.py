@@ -25,6 +25,15 @@ class Tests(unittest.TestCase):
     def test_bad_reloc(self):
         b = bytearray(fixture()); struct.pack_into("<Q", b, m.HDR.size+32, 4096)
         with self.assertRaises(ValueError): m.inspect(b)
+    def test_bad_reloc_kind(self):
+        b = bytearray(fixture()); struct.pack_into("<I", b, m.HDR.size+32+8, 99)
+        with self.assertRaisesRegex(ValueError, "invalid type 0x63"): m.inspect(b)
+    def test_bad_reloc_order(self):
+        b = bytearray(fixture())
+        struct.pack_into("<I", b, 40, 2)
+        struct.pack_into("<QI", b, m.HDR.size+32, 64, 2)
+        struct.pack_into("<QI", b, m.HDR.size+32+48, 16, 2)
+        with self.assertRaisesRegex(ValueError, "unsorted offset 0x10 after 0x40"): m.inspect(b)
     def test_bad_back_reference(self):
         b = bytearray(fixture()); struct.pack_into("<Q", b, len(b)-8, 0x2000)
         with self.assertRaises(ValueError): m.inspect(b)
