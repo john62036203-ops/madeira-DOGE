@@ -357,3 +357,33 @@ finished, so no host FXCC can be loaded on iOS even accidentally. Neither
 diagnostic DLL nor cache file is shipped. Actual iOS allocator/flush behavior
 still needs real device verification and mapped cache lifetime/invalidation
 must be resolved before enabling. Phase1/#950 unchanged.
+
+### iOS staged copy linked; same-context seed producer experiment
+
+Run 51805941090 passed normal/sanitized alias bounds tests and the actual
+iOS patched runtime build plus all three temporary exports, including
+FEXAOTCopyProbe (diagnostic DLL SHA
+`f18b6d76c8794da683967fe53e2b6bad6132ba8ef70b91691c07707845110222`).
+The staged copy-to-owned-RX path was compiled, but not executed; iOS import
+is still disabled until exact producer/content identity and lifetime are
+established. No IPA changes.
+
+Next developer host smoke run tests the producer lifecycle without
+recreating a FEX context or resetting process-global configuration. The
+self-built sample PE exports its sample function; the runner obtains its
+true RVA from llvm-readobj, verifies the original PE SHA as before, and
+supplies only that seed to a disposable host runtime. At the first
+eligible sample-module compilation, before ordinary outer compilation
+takes its invalidation lock, a one-shot hook verifies the seed lies within
+that actual image, verifies an immutable executable range, confirms no
+current translation, and checks cacheability under the existing translation
+lock. Outside the lock, it invokes ordinary CompileBlock on the actual
+existing thread/context. Test requires a real nonzero compile pointer and
+correct result from the subsequent guest program, with neither disk nor
+mapped cache enabled for this distinct run. This is a narrowly scoped
+same-context precompilation experiment (hybrid), not persistent external
+AOT or proof of device FPS. The synthetic single-process hook is not safe
+to generalize to arbitrary images: need actual mapping-generation lifetime
+protection, concurrency, strict identity, memory/time limits, appropriate
+safe scheduling point and persistence before game integration. It is only
+in the disposable host CI path; no iOS code generated/shipped from it.

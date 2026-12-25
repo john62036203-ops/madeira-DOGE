@@ -9,6 +9,7 @@ on:
       - 'tools/fex-aot-inspect.py'
       - 'tools/test-fex-aot-inspect.py'
       - 'tools/patch-fex-aot-staged-smoke.py'
+      - 'tools/patch-fex-aot-live-seed-smoke.py'
   workflow_dispatch:
 
 permissions:
@@ -138,6 +139,7 @@ jobs:
           p.write_text(s.replace(old, new))
           PY_RUNTIME
           python3 ../tools/patch-fex-aot-staged-smoke.py FEX
+          python3 ../tools/patch-fex-aot-live-seed-smoke.py FEX
           git -C FEX diff --check
           cmake --build build --target arm64ecfex -j 4
           mapfile -t dlls < <(find build -type f -name 'libarm64ecfex.dll')
@@ -151,11 +153,19 @@ jobs:
         run: |
           set -euo pipefail
           cat > artifact/sample.c <<'EOF'
-          __attribute__((noinline)) int sample(int x) { volatile int v=x+1; return v*3; }
+          __declspec(dllexport) __attribute__((noinline)) int sample(int x) { volatile int v=x+1; return v*3; }
           #include <stdio.h>
           int main(void) { if (sample(3)!=12) return 1; puts("AOT parity sample OK"); return 0; }
           EOF
           x86_64-w64-mingw32-clang -O2 artifact/sample.c -o artifact/sample.exe
+          llvm-readobj --coff-exports artifact/sample.exe > artifact/sample-exports.txt
+          python3 - <<'PY_RVA'
+          import re
+          from pathlib import Path
+          m=re.search(r"Name: sample\s+RVA: (0x[0-9A-Fa-f]+)",Path("artifact/sample-exports.txt").read_text())
+          assert m, "sample export RVA not found"
+          Path("artifact/prewarm-rva.txt").write_text(m.group(1)+"\n")
+          PY_RVA
           python3 tools/fex-aot-seed-map.py artifact/sample.exe --windows-path 'C:\aot-test\sample.exe' --output artifact/sample.codemap --max-seeds 32 | tee artifact/seed.json
           cat > artifact/arm-probe.c <<'EOF'
           #include <stdio.h>
@@ -291,6 +301,14 @@ jobs:
           grep -F 'AOT parity runtime: pinned 76adaa0f' logs/parity-control.txt
           grep -F 'AOT parity sample OK' logs/parity-control.txt
           ! grep -F 'AOT parity mapped dispatch:' logs/parity-control.txt
+          ! grep -F 'AOT live seed compiled on existing context:' logs/parity-control.txt
+          # A distinct bounded hybrid experiment: compile one designated
+          # actual PE function on the existing initialized CTX, before its
+          # normal guest call. No persistent mapped/FOZ cache for this run.
+          FEX_MADEIRA_TEST_PREWARM_RVA=$(cat smoke/prewarm-rva.txt) timeout 90s xvfb-run -a wine 'C:\aot-test\sample.exe' > logs/parity-live-seed.txt 2>&1 || { tail -100 logs/parity-live-seed.txt; exit 1; }
+          grep -F 'AOT live seed compiled on existing context:' logs/parity-live-seed.txt
+          grep -F 'AOT parity sample OK' logs/parity-live-seed.txt
+          ! grep -F 'AOT parity mapped dispatch:' logs/parity-live-seed.txt
           # Negative: exact same identity-qualified filename, but truncated
           # bytes. Must reject before allocation and run correctly via JIT.
           bad="$WORK/parity/cache/$(basename "$cache")"
