@@ -1,0 +1,82 @@
+name: FEX AOT Madeira iOS compiler compatibility (developer only)
+
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/fex-aot-ios-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fex-aot-ios-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-codegen-build:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned cross compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fex-aot-ios" logs
+          cd "$RUNNER_TEMP/fex-aot-ios"
+          curl --fail --location --retry 3 --max-time 180 -o llvm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo 'f8b8cce779affeab47bcaec6ce6e9e768b166094a366123ef64b2d0b389cc121  llvm.tar.xz' | sha256sum -c -
+          tar -xf llvm.tar.xz
+          echo "MINGW=$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_ENV"
+          echo "$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+          echo "FEX2612_SRC=$PWD/src" >> "$GITHUB_ENV"
+          echo "FEX2612_BUILD=$PWD/build" >> "$GITHUB_ENV"
+      - name: Cross-build the existing Madeira iOS ARM64EC runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
+          # Reuse the precise production FEX source pin, iOS patches, allocator,
+          # compiler defines and settings. Only this disposable worktree changes.
+          status=0
+          bash tools/build-xtajit64-fex2612.sh > logs/ios-runtime.txt 2>&1 || status=$?
+          tail -100 logs/ios-runtime.txt
+          [[ ! -f "$FEX2612_BUILD.cfg.log" ]] || cp "$FEX2612_BUILD.cfg.log" logs/runtime-configure.txt
+          [[ ! -f "$FEX2612_BUILD.build.log" ]] || cp "$FEX2612_BUILD.build.log" logs/runtime-build.txt
+          test "$status" -eq 0
+          test "$(git -C "$FEX2612_SRC" rev-parse HEAD)" = "76adaa0f69d5534cd4d6978983d3a165ae39242c"
+          git -C "$FEX2612_SRC" submodule status > logs/runtime-deps.txt
+          git -C "$FEX2612_SRC" diff --binary | sha256sum | tee logs/runtime-source-diff-sha256.txt
+          sha256sum app/Madeira/arm64ec-windows/xtajit64-fex2612.dll | tee logs/runtime-dll-sha256.txt
+          grep -aFq '[fex-diskcache] requested' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          # This job does not package or publish an IPA.
+      - name: Attempt the offline compiler on the same patched codegen tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          # First establish whether the production iOS codegen can be linked
+          # into the offline executable at all, without stubs, fake iOS host
+          # probes, or modifications to the runtime. Nothing is executed.
+          grep -E '^FEX_IOS_HOST_BUILD:(BOOL|UNINITIALIZED)=ON$' "$FEX2612_BUILD/CMakeCache.txt"
+          grep -F -- '-DFEX_IOS_HOST=1' "$FEX2612_BUILD/CMakeCache.txt"
+          status=0
+          cmake --build "$FEX2612_BUILD" --target FEXOfflineCompiler -j 4 > logs/ios-offline-compiler.txt 2>&1 || status=$?
+          tail -100 logs/ios-offline-compiler.txt
+          test "$status" -eq 0
+          llvm-readobj --file-headers "$FEX2612_BUILD/Bin/FEXOfflineCompiler64.exe" | tee logs/ios-offline-header.txt
+          grep -F 'IMAGE_FILE_MACHINE_ARM64EC' logs/ios-offline-header.txt
+          sha256sum "$FEX2612_BUILD/Bin/FEXOfflineCompiler64.exe" | tee logs/ios-offline-sha256.txt
+          # Cross-build success is only a compatibility gate, not evidence of
+          # correct Apple-silicon code generation or an executable cache.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fex-aot-ios-build-diagnostics
+          path: logs/
+          retention-days: 3
+          if-no-files-found: warn

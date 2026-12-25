@@ -181,3 +181,50 @@ prefix or Madeira release is changed. CodeGen configuration/CPU/ABI identity
 still needs robust production namespacing; config ID 0 is only safe for this
 closed synthetic experiment. Host runtime success alone cannot establish
 iOS executable mapping support or game performance.
+
+### Matching host runtime execution proven; Madeira codegen compatibility gate
+
+Run 51769454499 succeeded in both jobs with the pinned instrumented host
+runtime and compiler. The newly generated, fully checked FXCC contained
+119 guest block mappings, 24,576 host-code bytes, and 354 relocations, SHA-256
+`4b5c50a0daf30b3e142730cf935f24bcbb3f9b209ad4d6be77b4b2d8f5470f5a`.
+The control process used the pinned runtime, no mapped cache, and returned
+the correct result. The mapped process logged the matching
+`Loaded cache: sample.exe-779816be9964030a`, three dispatches into the actual
+mapped ARM64 code buffer, and the same successful guest output/exit.
+This establishes actual ahead-of-time host execution of the synthetic PE,
+not just cache serialization. It does not establish iOS ABI parity.
+
+The existing Madeira FEX-2612 build uses the same upstream commit but adds a
+large iOS-specific source patch, custom rpmalloc, ARM64EC codegen and
+environment-driven Apple CPU-feature decisions. The observed host cache must
+not be used as an iOS cache. In particular:
+
+* `tools/build-xtajit64-fex2612.sh` compiles with FEX_IOS_HOST, Madeira's
+  allocator fork and iOS-specific overlays. The host smoke compiler does not.
+* `CPUFeatures.cpp` in the iOS patch synthesizes the Apple host feature set
+  (including FEX_MADEIRA_HOSTPROBE and FEX_HOSTFEATURES); these decisions
+  change generated instructions. A matching upstream git hash alone is not
+  a codegen identity.
+* The iOS bridge aliases executable PE addresses into the JIT pool:
+  IosJitReverseTranslate / IosJitTranslate in Module.cpp alter image lookup.
+  Mapped cache guest addresses must use the actual runtime address space.
+* The existing CodeCache.cpp iOS patch explicitly notes the mapped persistent
+  cache path is not used. Windows FinalizeCodePages writes directly to
+  CodeBuffer and ImageTracker maps the file executable; this cannot just be
+  turned on with a config flag. On iOS use an existing confirmed RW mirror,
+  checked non-executable file reads, coordinated instruction-cache flushing,
+  bounded allocations, and publish lookup entries only after successful
+  finalization. Failure must leave normal JIT and FOZ unchanged.
+* Producer identity must include the exact patched codegen build, effective
+  Apple CPU capabilities, ABI and relevant settings, and exact guest binary
+  SHA-256. The experimental zero config ID is not suitable for real devices.
+  Only trusted locally produced caches, not imported arbitrary machine code.
+
+The developer-only `fex-aot-ios-probe.yml` now builds the actual Madeira
+ARM64EC runtime using its existing build script on a standard free x64
+runner, stores the pinned source and DLL identity, and attempts the same
+patched tree's FEXOfflineCompiler target. The goal is to establish actual
+compile/link compatibility and expose concrete missing iOS runtime
+dependencies before changing codegen or the mapped loader. The probe runs
+no cache on the phone, uploads diagnostics only, and does not touch Release.
