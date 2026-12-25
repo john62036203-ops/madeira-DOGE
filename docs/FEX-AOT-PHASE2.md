@@ -295,3 +295,34 @@ file length, producer manifest and live image identity; validate before
 allocating/copying/publishing. Continue the same-context compiler integration
 separately, using bounded prewarming if portable fully persisted code cannot
 be made safe. No fake AOT toggle.
+
+### Actual iOS validator link passed; staged host relocation execution gate
+
+Run 51791207316 passed native structural tests and sanitizers and the exact
+iOS runtime cross-build; the temporary DLL exported both link-only markers
+(`FEXAOTValidateProbe`, `FEXOfflineCompilerLinkProbe`), SHA-256
+`0874e91e4dab6adc8ae56e94350231d869d05fd8e8cae8b5bec15c5fefd42d61`.
+Still no device execution.
+
+The next developer host parity run builds a disposable matching upstream
+runtime with `tools/patch-fex-aot-staged-smoke.py`. It rejects invalid file
+sizes before mapping; maps only read-only data; uses exact file length rather
+than page-rounded mapping size; preflights with real mapped PE image base
+and size before entering LoadCache. It relocates the actual FXCC bytes in
+bounded non-executable staging memory with upstream relocation routines,
+then copies into the host ARM64EC code allocation and flushes instruction
+cache before publishing LookupCache mappings. It tests two negative controls:
+no file, and a truncated file with the valid cache filename (must reject
+before allocation and still execute correctly with ordinary JIT). The
+positive test requires actual preflight/finalization logs, mapped dispatch
+and correct guest result. The exact pinned source anchors and workflow syntax
+passed local tests; CI real build/execution pending. No external cache/game
+files, no production module or IPA changed.
+
+This replaces the unsafe order for the disposable host test but deliberately
+does not use the host writable/executable allocation on iOS. Next after
+positive and negative execution: port the staging-to-executable copy and
+flush to the actual existing iOS allocator with validated alias ownership,
+without publishing any invalid cache mapping; ensure codegen identity and
+live PE content are exact, and devise the isolated compiler lifecycle without
+resetting running Wine global state. Full device AOT remains unverified.

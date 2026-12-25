@@ -8,6 +8,7 @@ on:
       - 'tools/fex-aot-seed-map.py'
       - 'tools/fex-aot-inspect.py'
       - 'tools/test-fex-aot-inspect.py'
+      - 'tools/patch-fex-aot-staged-smoke.py'
   workflow_dispatch:
 
 permissions:
@@ -136,6 +137,7 @@ jobs:
           assert s.count(old) == 1
           p.write_text(s.replace(old, new))
           PY_RUNTIME
+          python3 ../tools/patch-fex-aot-staged-smoke.py FEX
           git -C FEX diff --check
           cmake --build build --target arm64ecfex -j 4
           mapfile -t dlls < <(find build -type f -name 'libarm64ecfex.dll')
@@ -289,10 +291,21 @@ jobs:
           grep -F 'AOT parity runtime: pinned 76adaa0f' logs/parity-control.txt
           grep -F 'AOT parity sample OK' logs/parity-control.txt
           ! grep -F 'AOT parity mapped dispatch:' logs/parity-control.txt
+          # Negative: exact same identity-qualified filename, but truncated
+          # bytes. Must reject before allocation and run correctly via JIT.
+          bad="$WORK/parity/cache/$(basename "$cache")"
+          cp -- "$cache" "$bad"
+          truncate -s -1 "$bad"
+          timeout 90s xvfb-run -a wine 'C:\aot-test\sample.exe' > logs/parity-rejected.txt 2>&1 || { tail -100 logs/parity-rejected.txt; exit 1; }
+          grep -F 'AOT staged preflight rejected malformed FXCC' logs/parity-rejected.txt
+          grep -F 'AOT parity sample OK' logs/parity-rejected.txt
+          ! grep -F 'AOT parity mapped dispatch:' logs/parity-rejected.txt
           cp -- "$cache" "$WORK/parity/cache/"
           timeout 90s xvfb-run -a wine 'C:\aot-test\sample.exe' > logs/parity-mapped.txt 2>&1 || { tail -100 logs/parity-mapped.txt; exit 1; }
           grep -F 'AOT parity runtime: pinned 76adaa0f' logs/parity-mapped.txt
           grep -F "Loaded cache: sample.exe-$file_id" logs/parity-mapped.txt
+          grep -F 'AOT staged preflight accepted exact bytes=' logs/parity-mapped.txt
+          grep -F 'AOT staged finalization complete before publication:' logs/parity-mapped.txt
           grep -F 'AOT parity mapped dispatch:' logs/parity-mapped.txt
           grep -F 'AOT parity sample OK' logs/parity-mapped.txt
       - name: Retain smoke-test logs only
