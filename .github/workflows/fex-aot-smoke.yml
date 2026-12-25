@@ -48,6 +48,26 @@ jobs:
         run: |
           set -euo pipefail
           cd aot-compiler
+          # The upstream Windows main() queries SILENTLOG before Config::Initialize.
+          # Keep this fix local to the smoke compiler, not Madeira's runtime.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("FEX/Source/Tools/FEXOfflineCompiler/Main.cpp")
+          s = p.read_text()
+          old = "  FEX::Windows::Logging::Init();"
+          new = """  fprintf(stderr, "AOT smoke: initializing config\\n");
+            fflush(stderr);
+            char* initial_envp[] = {nullptr};
+            FEX::Config::LoadConfig("", initial_envp, FEX::ReadPortabilityInformation());
+            fprintf(stderr, "AOT smoke: config initialized\\n");
+            fflush(stderr);
+            FEX::Windows::Logging::Init();
+            fprintf(stderr, "AOT smoke: logging initialized\\n");
+            fflush(stderr);"""
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, new))
+          PY
+          git -C FEX diff --check
           cmake -S FEX -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/FEX/Data/CMake/toolchain_mingw.cmake" \
             -DMINGW_TRIPLE=arm64ec-w64-mingw32 -DTUNE_CPU=none -DENABLE_LTO=OFF \
@@ -140,6 +160,13 @@ jobs:
           grep -F 'ARM64 runtime probe OK' "$GITHUB_WORKSPACE/logs/native-probe.txt"
           timeout 30s xvfb-run -a wine 'C:\aot-test\arm-probe.exe' > "$GITHUB_WORKSPACE/logs/ec-probe.txt" 2>&1 || { tail -80 "$GITHUB_WORKSPACE/logs/ec-probe.txt"; exit 1; }
           grep -F 'ARM64EC runtime probe OK' "$GITHUB_WORKSPACE/logs/ec-probe.txt"
+          # main() with no arguments returns 1 after printing usage. If startup
+          # still crashes, stop before parsing any CodeMap.
+          status=0
+          timeout 30s xvfb-run -a wine 'C:\aot-test\FEXOfflineCompiler64.exe' > "$GITHUB_WORKSPACE/logs/compiler-usage.txt" 2>&1 || status=$?
+          cat "$GITHUB_WORKSPACE/logs/compiler-usage.txt"
+          test "$status" -eq 1
+          grep -F 'Usage:' "$GITHUB_WORKSPACE/logs/compiler-usage.txt"
           timeout 120s xvfb-run -a wine 'C:\aot-test\FEXOfflineCompiler64.exe' generate --outdir 'C:/aot-test/out' --fileid "$file_id" 'C:/aot-test/sample.codemap' > "$GITHUB_WORKSPACE/logs/generate.txt" 2>&1 || { tail -100 "$GITHUB_WORKSPACE/logs/generate.txt"; exit 1; }
           tail -100 "$GITHUB_WORKSPACE/logs/generate.txt"
           shopt -s nullglob

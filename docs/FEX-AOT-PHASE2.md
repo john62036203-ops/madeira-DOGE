@@ -103,3 +103,18 @@ files were inspected; the hybrid NTDLL has nonzero CHPE metadata. This is
 only the smoke-test execution environment, not a Madeira dependency or
 claim of iOS compatibility. The compiler being tested is still built from
 Madeira's exact FEX pin, not the Hangover engine.
+
+Hangover 12.0-rc3 run 51738324847 passed both independent native ARM64
+and ARM64EC runtime probes. The actual FEX compiler then faulted at
+RVA 0x43f58 reading address 0x18, before emitting a cache. The exact
+downloaded CI executable's ARM64 word at that RVA is 0xf9400c09
+(ldr x9, [x0, #0x18]); this matches a null-object dereference. Source
+inspection found an upstream initialization order bug: Windows main
+calls Logging::Init (reads SILENTLOG via FEX config) before the config
+Meta pointer is initialized; Config::GetConv dereferences Meta directly.
+This is a strong candidate, not yet confirmed by a successful run.
+The next smoke build only initializes the normal config before Logging::Init,
+adds flushed boot markers and verifies the tool can print usage before
+attempting the synthetic PE. It does not patch the Madeira iOS runtime,
+loosen cache validation or modify the IPA. The smoke tool now has a
+local diagnostic source patch on top of the pinned upstream revision.
