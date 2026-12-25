@@ -90,3 +90,16 @@ Wine 10, verifies native ARM64 and ARM64EC probes first, then attempts
 actual cache generation with the same fixture. Wine package ARM64EC support
 must be demonstrated, not inferred from the version. No cache is loaded by
 Madeira and no IPA is published by this workflow.
+
+
+The Ubuntu 26.04 distribution Wine test (run 51730613277) established that
+the native ARM64 fixture runs, but the tiny ARM64EC probe fails before FEX
+starts (illegal instruction, experimental ARM64EC loader, NTDLL
+STATUS_NOT_SUPPORTED). The distribution package only lists native ARM64
+NTDLL/kernel32. Therefore the next test uses the pinned official Hangover
+12.0-rc3 Ubuntu 26.04 release (FEX 2612.1 bundled in its runtime). Its
+published archive SHA-256 is checked and the actual four ARM64 package
+files were inspected; the hybrid NTDLL has nonzero CHPE metadata. This is
+only the smoke-test execution environment, not a Madeira dependency or
+claim of iOS compatibility. The compiler being tested is still built from
+Madeira's exact FEX pin, not the Hangover engine.

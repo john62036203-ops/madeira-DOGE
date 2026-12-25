@@ -90,21 +90,34 @@ jobs:
   generate:
     needs: compile
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: fex-aot-smoke-input
           path: smoke
-      - name: Install official distribution Wine
+      - name: Install pinned upstream Hangover ARM64EC Wine
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
+          test "$(getconf PAGESIZE)" = 4096
+          mkdir -p "$RUNNER_TEMP/hangover-pkgs"
+          cd "$RUNNER_TEMP/hangover-pkgs"
+          curl --fail --location --retry 3 --max-time 180 -o hangover.tar https://github.com/AndreRH/hangover/releases/download/hangover-12.0-rc3/hangover_12.0-rc3_ubuntu2604_resolute_arm64.tar
+          echo 'c806c56305e2916206452a08f2f440e61f5bac27770eb961d5cc9625045792bc  hangover.tar' | sha256sum -c -
+          tar -tf hangover.tar
+          tar --no-same-owner --no-same-permissions -xf hangover.tar
+          mapfile -d '' packages < <(find "$PWD" -type f -name 'hangover*.deb' -print0)
+          test "${#packages[@]}" -gt 0
+          for p in "${packages[@]}"; do
+            dpkg-deb -f "$p" Package Version Architecture
+            case "$(dpkg-deb -f "$p" Architecture)" in arm64|all) ;; *) exit 1;; esac
+          done
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends wine wine64 xvfb xauth
+          sudo apt-get install -y --no-install-recommends xvfb xauth "${packages[@]}"
           wine --version
-          dpkg -L libwine | grep -E '(/(aarch64|arm64ec|arm64x|x86_64)-windows/(ntdll|kernel32)\.dll|xtajit64)' || true
+          command -v wine
       - name: Generate offline cache in native Arm Wine
         shell: bash
         run: |
@@ -112,6 +125,7 @@ jobs:
           export WINEPREFIX="$RUNNER_TEMP/fex-smoke-wine"
           export WINEDLLOVERRIDES="mscoree,mshtml="
           export WINEDEBUG="+seh"
+          export HODLL64=libarm64ecfex.dll
           mkdir -p logs
           # Use a clean, disposable prefix; don't install a game or run guest PE.
           timeout 90s xvfb-run -a wineboot -u > logs/wineboot.txt 2>&1 || { tail -80 logs/wineboot.txt; exit 1; }
