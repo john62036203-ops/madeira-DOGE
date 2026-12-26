@@ -1018,6 +1018,16 @@ jobs:
         continue-on-error: true
         run: bash tools/build-dxgi-dll.sh
 
+      # DOGE: apply the exact-pinned DXMT correctness repairs before copying the
+      # submodule for its source-built D3D11 and later native/i386 builds.
+      - name: Apply and test DXMT upstream fixes (Dec 26)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          python3 tools/patch-dxmt-dec26-fixes.py dxmt
+          python3 tools/patch-dxmt-dec26-fixes.py dxmt
+          python3 tools/test-dxmt-dec26-fixes.py dxmt
+
       # madeira-bcd: DXMT's 64-bit d3d11.dll compiled from the dxmt submodule
       # with SwapDeviceContextState implemented (tools/patch-dxmt-context-state-
       # swap.py, on a copy). The committed arm64ec d3d11.dll aborts there, and
@@ -1026,12 +1036,14 @@ jobs:
       # "Patch DXMT context state swap" step below reaches no 64-bit build).
       # Shipped as arm64ec-windows/d3d11-src.dll NEXT TO upstream's d3d11.dll,
       # which stays the default; a game opts in with env.MADEIRA_D3D11_SRC = 1
-      # (WineProcessBridge.m). Runs before every DXMT patch step, so it compiles
-      # the pristine pin, and it reports whether the unpatched build reproduces
-      # upstream's binary. A failure only warns: nothing is shipped.
+      # (WineProcessBridge.m). Runs after the small Dec26 source corrections
+      # and before the other DXMT patches. The comparison is therefore against
+      # the corrected pin, not the pristine upstream source. The new mip fix
+      # requires a source DLL, so check it before allowing this build to publish.
       - name: Build d3d11-src.dll (DXMT d3d11 from source, SwapDeviceContextState)
-        continue-on-error: true
         run: bash tools/build-d3d11-dll.sh
+      - name: Verify source D3D11 contains the new build
+        run: test -s app/Madeira/arm64ec-windows/d3d11-src.dll
 
       # The Xcode project links 7 archives out of FEX/build-ios/ -- FEXCore,
       # FEXCore_Base, JemallocLibs plus the External deps. Nothing built them

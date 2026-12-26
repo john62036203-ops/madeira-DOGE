@@ -157,6 +157,9 @@ OVERLAY = {
                 "note": "madeira-doge (BCD, on by default there). 1: _MTLCommandBuffer_renderCommandEncoder sets up only the "
                         "colour attachments with a texture or a resolve texture, one descriptor lookup each. 0: all eight slots, "
                         "as before. Direct3D 9, 10, 11 and 12. Read once per game start."},
+    "headroom-zero": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Keep automatic mip clamp active at zero memory headroom (experimental)",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-dxmt-dec26-fixes.py"],
+                "note": "DOGE, default off. 1: after a valid positive local memory reading, a later zero with a valid footprint means memory pressure instead of an unavailable query. Only affects existing automatic mip clamping when enabled; can reduce texture quality. 0: old behavior."},
     "heap-untracked": {"category": "Direct3D 12", "title": "Untracked Metal placement heaps",
                 "kind": "bool", "default": "0", "sources": ["tools/patch-winemetal-heap-untracked.py"],
                 "note": "madeira-doge (BCD). 1: Direct3D 12 placement heaps are made with MTLHazardTrackingModeUntracked; the "
