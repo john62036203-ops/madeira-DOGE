@@ -29,7 +29,7 @@ if not (src / "airconv").is_dir() or not (src / "winemetal" / "unix").is_dir():
     sys.exit(0)
 
 wf = (R / ".github/workflows/build-ipa.yml").read_text()
-scripts = re.findall(r"python3 (tools/patch-(?:dxmt|airconv|winemetal)-[\w.-]+\.py)", wf)
+scripts = [(name, args.split()) for name, args in re.findall(r"python3 (tools/patch-(?:dxmt|airconv|winemetal)-[\w.-]+\.py)([ \t][^\n|]*|)", wf)]
 ok = True
 with tempfile.TemporaryDirectory() as tmp:
     t = pathlib.Path(tmp)
@@ -38,8 +38,8 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(R / "build/madeira_cfg.h", t / "build/madeira_cfg.h")
     shutil.copytree(R / "research/remote-metal", t / "research/remote-metal")
     for rnd in (1, 2):
-        for s in scripts:
-            p = subprocess.run([sys.executable, str(R / s)], cwd=t, capture_output=True, text=True)
+        for s, args in scripts:
+            p = subprocess.run([sys.executable, str(R / s), *args], cwd=t, capture_output=True, text=True)
             out = (p.stdout + p.stderr).strip()
             if p.returncode != 0:
                 print(f"FAIL round {rnd} {s}:\n{out}")

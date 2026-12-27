@@ -157,6 +157,9 @@ OVERLAY = {
                 "note": "madeira-doge (BCD, on by default there). 1: _MTLCommandBuffer_renderCommandEncoder sets up only the "
                         "colour attachments with a texture or a resolve texture, one descriptor lookup each. 0: all eight slots, "
                         "as before. Direct3D 9, 10, 11 and 12. Read once per game start."},
+    "env.MADEIRA_DXMT_LIST_GROWTH": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Faster large shader instruction lists (experimental)",
+                "kind": "bool", "default": "0", "sources": ["tools/patch-airconv-list-growth.py"],
+                "note": "DOGE, default off. 1: grow the shader instruction list geometrically instead of 1 KB at a time, reducing reallocations and copies. May retain more unused capacity. Only affects shader conversion, not in-game FPS directly."},
     "headroom-zero": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Keep automatic mip clamp active at zero memory headroom (experimental)",
                 "kind": "bool", "default": "0", "sources": ["tools/patch-dxmt-dec26-fixes.py"],
                 "note": "DOGE, default off. 1: after a valid positive local memory reading, a later zero with a valid footprint means memory pressure instead of an unavailable query. Only affects existing automatic mip clamping when enabled; can reduce texture quality. 0: old behavior."},

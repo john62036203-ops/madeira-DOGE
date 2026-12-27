@@ -1027,6 +1027,9 @@ jobs:
           python3 tools/patch-dxmt-dec26-fixes.py dxmt
           python3 tools/patch-dxmt-dec26-fixes.py dxmt
           python3 tools/test-dxmt-dec26-fixes.py dxmt
+          python3 tools/patch-airconv-list-growth.py dxmt
+          python3 tools/patch-airconv-list-growth.py dxmt
+          python3 tools/test-airconv-list-growth.py dxmt
 
       # madeira-bcd: DXMT's 64-bit d3d11.dll compiled from the dxmt submodule
       # with SwapDeviceContextState implemented (tools/patch-dxmt-context-state-
