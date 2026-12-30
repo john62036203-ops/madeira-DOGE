@@ -310,6 +310,7 @@ OVERLAY = {
                 "note": "madeira-doge. 1 or 2: DXMT's command queue waits for frame N-1 (or N-2) after presenting frame N, "
                         "instead of N-3, at every Present: less delay between the game (and its sound) and the picture when "
                         "the GPU is the limit. Source-built d3d11 only (env.MADEIRA_D3D11_SRC = 1). Logged as [max-latency]."},
+    "env.MADEIRA_FEX_LAZY_INDEX": {"category":"x86 emulation (FEX)","title":"Compact FEX disk-cache index (experimental)","kind":"bool","default":"0","sources":["tools/patch-fex-ios-lazy-index.py"],"note":"DOGE, based on DroidDeck 0064 (Kurt Himebauch). With FEX disk cache enabled, 1 retains compact key/offsets for existing entries and reads full entries only on lookup. Bounded pread and torn-record validation; default 0 uses the existing eager reader. Does not reclaim executable JIT buffers or change codegen."},
     "env.MADEIRA_FEX_DISKCACHE": {"category": "x86 emulation (FEX)", "title": "Experimental FEX disk code cache",
                 "kind": "bool", "default": "0", "sources": ["app/Madeira/WineProcessBridge.m", "tools/patch-fex-ios-diskcache.py"],
                 "note": "madeira-doge: 1 exactly selects the FEX-2612 backend and enables experimental persistent ARM64 "

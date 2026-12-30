@@ -1,0 +1,66 @@
+name: FEX compact index iOS cross-build (developer only)
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/fex-lazy-index-ios.yml'
+      - 'tools/fex-droiddeck-0064.patch'
+      - 'tools/patch-fex-ios-lazy-index.py'
+      - 'tools/test-fex-lazy-index.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fex-lazy-index-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ios-index-build:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned cross compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fex-aot-ios" logs
+          cd "$RUNNER_TEMP/fex-aot-ios"
+          curl --fail --location --retry 3 --max-time 180 -o llvm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo 'f8b8cce779affeab47bcaec6ce6e9e768b166094a366123ef64b2d0b389cc121  llvm.tar.xz' | sha256sum -c -
+          tar -xf llvm.tar.xz
+          echo "MINGW=$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_ENV"
+          echo "$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+          echo "FEX2612_SRC=$PWD/src" >> "$GITHUB_ENV"
+          echo "FEX2612_BUILD=$PWD/build" >> "$GITHUB_ENV"
+      - name: Cross-build the existing Madeira iOS ARM64EC runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
+          # Reuse the precise production FEX source pin, iOS patches, allocator,
+          # compiler defines and settings. Only this disposable worktree changes.
+          status=0
+          bash tools/build-xtajit64-fex2612.sh > logs/ios-runtime.txt 2>&1 || status=$?
+          tail -100 logs/ios-runtime.txt
+          [[ ! -f "$FEX2612_BUILD.cfg.log" ]] || cp "$FEX2612_BUILD.cfg.log" logs/runtime-configure.txt
+          [[ ! -f "$FEX2612_BUILD.build.log" ]] || cp "$FEX2612_BUILD.build.log" logs/runtime-build.txt
+          test "$status" -eq 0
+          test "$(git -C "$FEX2612_SRC" rev-parse HEAD)" = "76adaa0f69d5534cd4d6978983d3a165ae39242c"
+          git -C "$FEX2612_SRC" submodule status > logs/runtime-deps.txt
+          git -C "$FEX2612_SRC" diff --binary | sha256sum | tee logs/runtime-source-diff-sha256.txt
+          sha256sum app/Madeira/arm64ec-windows/xtajit64-fex2612.dll | tee logs/runtime-dll-sha256.txt
+          grep -aFq '[fex-diskcache] requested' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          # This job does not package or publish an IPA.
+          grep -aFq '[fex-lazy-index]' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          grep -F '148 torn prefixes PASS' logs/ios-runtime.txt
+          grep -F 'PASS: actual patched reader' logs/ios-runtime.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fex-lazy-index-ios-diagnostics
+          path: logs/
+          retention-days: 3
+          if-no-files-found: warn

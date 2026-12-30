@@ -114,7 +114,9 @@ echo "  ec-* / callret-lean / callret-elide / ec-callret-pop / alias-granules / 
 
 # This overlay is required for safe iOS disk-cache reads/writes. A moved
 # anchor must fail this optional DLL build rather than ship an unsafe cache.
+python3 "$R/tools/patch-fex-ios-lazy-index.py" "$S"
 python3 "$R/tools/patch-fex-ios-diskcache.py" "$S"
+ASAN_OPTIONS=detect_leaks=0 CXX=c++ python3 "$R/tools/test-fex-lazy-index.py" "$S"
 python3 "$R/tests/host/check-fex-diskcache.py" --fex-source "$S"
 
 echo "=== configure + build (arm64ecfex only) ==="
