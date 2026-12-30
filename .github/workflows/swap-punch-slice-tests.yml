@@ -1,0 +1,27 @@
+name: Deferred swap punch slice tests (developer only)
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/swap-punch-slice-tests.yml'
+      - 'tools/patch-swap-punch-slice.py'
+      - 'tools/test-swap-punch-slice.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual deferred swap worker slicing and gate tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/patch-swap-punch-slice.py
+          python3 tools/patch-swap-punch-slice.py
+          python3 tools/test-swap-punch-slice.py
