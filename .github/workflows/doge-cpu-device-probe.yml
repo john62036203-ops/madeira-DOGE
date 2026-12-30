@@ -1,0 +1,80 @@
+name: Doge CPU device parity fixture (developer only)
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/doge-cpu-device-probe.yml'
+      - 'tools/doge-cpu-device-probe/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native independent correctness and sanitizers
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tools/doge-cpu-device-probe
+          read -ra flags <<< "$(python3 reference.py)"
+          test "${flags[*]}" = '-DEXPECTED_COLD=0xf6f20020u -DEXPECTED_HOT=0x728db13au'
+          gcc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 "${flags[@]}" doge-cpu-probe.c -o "$RUNNER_TEMP/probe-native"
+          "$RUNNER_TEMP/probe-native"
+          gcc -std=c11 -D_POSIX_C_SOURCE=200809L -g -O1 -fsanitize=address,undefined "${flags[@]}" doge-cpu-probe.c -o "$RUNNER_TEMP/probe-san"
+          ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/probe-san"
+      - name: Compile fixed AMD64 PE
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/compiler" fixture
+          cd "$RUNNER_TEMP/compiler"
+          curl --fail --location --retry 3 --max-time 180 -o llvm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo 'f8b8cce779affeab47bcaec6ce6e9e768b166094a366123ef64b2d0b389cc121  llvm.tar.xz' | sha256sum -c -
+          tar -xf llvm.tar.xz
+          bin="$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin"
+          cd "$GITHUB_WORKSPACE"
+          read -ra flags <<< "$(python3 tools/doge-cpu-device-probe/reference.py)"
+          "$bin/x86_64-w64-mingw32-clang" -std=c11 -O2 -Wall -Wextra -Werror -static "${flags[@]}" tools/doge-cpu-device-probe/doge-cpu-probe.c -o fixture/doge-cpu-probe.exe -luser32
+          "$bin/llvm-readobj" --file-headers --coff-imports fixture/doge-cpu-probe.exe | tee fixture/pe-header.txt
+          grep -F 'IMAGE_FILE_MACHINE_AMD64' fixture/pe-header.txt
+          cp tools/doge-cpu-device-probe/README.md fixture/
+          (cd fixture; sha256sum doge-cpu-probe.exe > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doge-cpu-device-probe-candidate
+          path: fixture/
+          retention-days: 7
+          if-no-files-found: error
+  windows-parity:
+    needs: compile
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: doge-cpu-device-probe-candidate
+          path: fixture
+      - name: Verify same executable and native output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location fixture
+          $expected = (Get-Content SHA256SUMS.txt).Split(' ')[0].ToLowerInvariant()
+          if ((Get-FileHash doge-cpu-probe.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'hash mismatch' }
+          & .\doge-cpu-probe.exe --no-dialog
+          if ($LASTEXITCODE -ne 0) { throw "probe exit $LASTEXITCODE" }
+          $result = Get-Content doge-cpu-probe-result.txt -Raw
+          Write-Output $result
+          if ($result -notmatch 'DOGE CPU probe v1: PASS' -or $result -notmatch 'first_128_ms=.*checksum=f6f20020' -or $result -notmatch 'warm_32768_repeat_ms=.*checksum=728db13a') { throw 'parity mismatch' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doge-cpu-device-probe-verified
+          path: fixture/
+          retention-days: 7
+          if-no-files-found: error
