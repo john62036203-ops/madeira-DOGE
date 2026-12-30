@@ -1,0 +1,71 @@
+name: Publish verified Madeira build 960
+on:
+  push:
+    branches: [publish-build-960]
+    paths: ['.github/workflows/publish-build-960.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SOURCE_SHA: beee9878e6a2b483ac13ded621d4cde55dbdef35
+      ARTIFACT_ID: '18242864280'
+      ARTIFACT_SHA256: 67b5df713ee10685c845a3ce518f3d0ae99329abeda0f98f4bce9cc42f6c0549
+    steps:
+      - name: Verify the successful ARM build and exact artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52742916865" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          python3 - <<'PY'
+          import json, os
+          r=json.load(open('run.json'))
+          a=json.load(open('artifact.json'))
+          assert r['conclusion']=='success' and r['head_sha']==os.environ['SOURCE_SHA']
+          assert r['head_branch']=='exvs2' and r['run_number']==960
+          assert a['name']=='madeira-0.1.960-unsigned-ipa' and a['size_in_bytes']==169900549
+          assert a['digest']=='sha256:'+os.environ['ARTIFACT_SHA256'] and not a['expired']
+          assert a['workflow_run']['id']==52742916865 and a['workflow_run']['head_sha']==r['head_sha']
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
+          echo "$ARTIFACT_SHA256  artifact.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile, plistlib, shutil, hashlib
+          with zipfile.ZipFile('artifact.zip') as z:
+              name='Madeira-0.1.960-unsigned.ipa'
+              assert z.namelist()==[name]
+              with z.open(name) as a, open('com.willfaust.mythicemu.ipa','wb') as b:
+                  shutil.copyfileobj(a,b)
+          f='com.willfaust.mythicemu.ipa'
+          with zipfile.ZipFile(f) as z:
+              assert z.testzip() is None
+              pl=[p for p in z.namelist() if p.startswith('Payload/') and p.endswith('.app/Info.plist') and p.count('/')==2]
+              assert len(pl)==1
+              info=plistlib.loads(z.read(pl[0]))
+              assert info['CFBundleIdentifier']=='com.willfaust.mythicemu'
+              assert str(info['CFBundleVersion'])=='960' or str(info.get('CFBundleShortVersionString'))=='0.1.960'
+              assert any(p.endswith('/arm64ec-windows/xtajit64-fex2612.dll') for p in z.namelist())
+          with open(f,'rb') as b:
+              print('IPA SHA256:',hashlib.file_digest(b,'sha256').hexdigest())
+          PY
+      - name: Create build-960 release and retain build-950
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view build-950 --repo "$GITHUB_REPOSITORY" >/dev/null
+          if gh release view build-960 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'build-960 already exists; refusing to replace'
+            exit 1
+          fi
+          gh release create build-960 com.willfaust.mythicemu.ipa --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "Madeira 0.1.960" --notes "Verified ARM build from exvs2. Opt-in dynamic swap, shader cache eviction, lazy FEX disk index, shared memory pressure and idle GPU ring trimming. New switches default off. Build and host tests passed; device performance remains to be measured. Previous build-950 retained." --latest
+          gh release view build-960 --repo "$GITHUB_REPOSITORY" --json tagName,targetCommitish,isDraft,isPrerelease,assets,url
+          gh release view build-950 --repo "$GITHUB_REPOSITORY" >/dev/null
