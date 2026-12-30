@@ -116,6 +116,7 @@ echo "  ec-* / callret-lean / callret-elide / ec-callret-pop / alias-granules / 
 # anchor must fail this optional DLL build rather than ship an unsafe cache.
 python3 "$R/tools/patch-fex-ios-lazy-index.py" "$S"
 python3 "$R/tools/patch-fex-ios-diskcache.py" "$S"
+python3 "$R/tools/patch-fex-aot-device-audit.py" "$S"
 ASAN_OPTIONS=detect_leaks=0 CXX=c++ python3 "$R/tools/test-fex-lazy-index.py" "$S"
 python3 "$R/tests/host/check-fex-diskcache.py" --fex-source "$S"
 
