@@ -1,0 +1,58 @@
+name: Shared memory and idle ring policy tests (developer only)
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/memory-shared-policy-tests.yml'
+      - 'tools/patch-memory-shared.py'
+      - 'tools/test-memory-shared.py'
+      - 'tools/patch-memory-ring.py'
+      - 'tools/test-memory-ring.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual patched Wine and D3D12 policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/patch-memory-adaptive.py
+          python3 tools/test-memory-adaptive.py
+          python3 tools/patch-memory-shader-cache.py
+          python3 tools/test-memory-shader-cache.py
+          python3 tools/patch-memory-shared.py swap build/ntdll-unix/virtual_ios.c
+          python3 tools/patch-memory-shared.py swap build/ntdll-unix/virtual_ios.c
+          python3 tools/patch-memory-shared.py shader madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-memory-shared.py shader madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/test-memory-shared.py build/ntdll-unix/virtual_ios.c madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/test-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+      - name: Pinned native DXMT op7 policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(git ls-tree HEAD dxmt | awk '{print $3}')"
+          test "$pin" = db546ee466ad50ec6463edb5fa183de11db43761
+          f="$RUNNER_TEMP/winemetal_unix.c"
+          curl --fail --location --retry 3 --max-time 120 -o "$f" "https://raw.githubusercontent.com/willfaust/dxmt/$pin/src/winemetal/unix/winemetal_unix.c"
+          python3 - "$f" <<'PY'
+          import importlib,sys
+          from pathlib import Path
+          sys.path.insert(0,"tools")
+          p=Path(sys.argv[1])
+          p.write_text(importlib.import_module("patch-dxmt-dec26-fixes").patch_headroom(p.read_text()))
+          PY
+          python3 tools/patch-memory-shared.py winemetal "$f"
+          python3 tools/patch-memory-shared.py winemetal "$f"
+          python3 tools/test-memory-shared.py "$f"

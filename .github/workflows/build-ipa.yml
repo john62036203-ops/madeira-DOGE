@@ -95,6 +95,14 @@ jobs:
           python3 tools/patch-memory-shader-cache.py
           python3 tools/patch-memory-shader-cache.py
           ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-shader-cache.py
+          python3 tools/patch-memory-shared.py swap build/ntdll-unix/virtual_ios.c
+          python3 tools/patch-memory-shared.py swap build/ntdll-unix/virtual_ios.c
+          python3 tools/patch-memory-shared.py shader madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-memory-shared.py shader madeira-d3d12/src/pe/madeira_d3d12.c
+          ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-shared.py build/ntdll-unix/virtual_ios.c madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+          ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
 
       - name: Check generated settings catalog
         shell: bash
@@ -1038,6 +1046,9 @@ jobs:
           python3 tools/patch-dxmt-dec26-fixes.py dxmt
           python3 tools/patch-dxmt-dec26-fixes.py dxmt
           python3 tools/test-dxmt-dec26-fixes.py dxmt
+          python3 tools/patch-memory-shared.py winemetal dxmt/src/winemetal/unix/winemetal_unix.c
+          python3 tools/patch-memory-shared.py winemetal dxmt/src/winemetal/unix/winemetal_unix.c
+          ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-shared.py dxmt/src/winemetal/unix/winemetal_unix.c
           python3 tools/patch-airconv-list-growth.py dxmt
           python3 tools/patch-airconv-list-growth.py dxmt
           python3 tools/test-airconv-list-growth.py dxmt
