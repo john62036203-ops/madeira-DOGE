@@ -1,0 +1,27 @@
+name: FF7 bulk anonymous placement tests (developer only)
+on:
+  push:
+    branches: [exvs2]
+    paths:
+      - '.github/workflows/swap-bulk-anon-tests.yml'
+      - 'tools/patch-swap-bulk-anon.py'
+      - 'tools/test-swap-bulk-anon.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual Wine bulk anonymous placement tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/patch-swap-bulk-anon.py
+          python3 tools/patch-swap-bulk-anon.py
+          python3 tools/test-swap-bulk-anon.py

@@ -95,6 +95,9 @@ jobs:
           python3 tools/patch-swap-punch-slice.py
           python3 tools/patch-swap-punch-slice.py
           ASAN_OPTIONS=detect_leaks=0 python3 tools/test-swap-punch-slice.py
+          python3 tools/patch-swap-bulk-anon.py
+          python3 tools/patch-swap-bulk-anon.py
+          ASAN_OPTIONS=detect_leaks=0 python3 tools/test-swap-bulk-anon.py
           python3 tools/patch-memory-shader-cache.py
           python3 tools/patch-memory-shader-cache.py
           ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-shader-cache.py
