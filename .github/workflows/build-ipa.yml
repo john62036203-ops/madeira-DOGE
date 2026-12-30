@@ -85,6 +85,17 @@ jobs:
           fi
           exit 0
 
+      - name: Apply and verify opt-in dynamic memory policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/patch-memory-adaptive.py
+          python3 tools/patch-memory-adaptive.py
+          python3 tools/test-memory-adaptive.py
+          python3 tools/patch-memory-shader-cache.py
+          python3 tools/patch-memory-shader-cache.py
+          ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-shader-cache.py
+
       - name: Check generated settings catalog
         shell: bash
         run: |
