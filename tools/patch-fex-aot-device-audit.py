@@ -56,10 +56,18 @@ once('  // Disk Cache\n  if (!CodeCache.IsGeneratingCache) {', '''#ifdef FEX_IOS
     // ordinary compile path; the invalidation lock is still held.
     const auto Result = DogeAotAudit::Compare(*Hit, CompiledCode, CodePages);
     const auto FeatureHash = HostFeatures.HashForCaching();
+    // Encode only the four defined process codegen fields from pinned HostFeatures.h.
+    // The reserved bitfield and C++ object representation are not identity data.
+    const auto ProcessFeatures = FeatureHash.ProcessFeaturesHash;
+    const uint32_t ProcessFeatureBits =
+      static_cast<uint32_t>(ProcessFeatures.HostType) |
+      (static_cast<uint32_t>(ProcessFeatures.Is64BitMode) << 2) |
+      (static_cast<uint32_t>(ProcessFeatures.SupportsSVE128) << 3) |
+      (static_cast<uint32_t>(ProcessFeatures.SupportsSVE256) << 4);
     LogMan::Msg::IFmt("[doge-aot-audit] relocated parity ticket={} result={} file={:016x} rva={:#x} hostfeatures={:016x} processfeatures={:016x} cached={} live={} entries={} pages={}",
                       DogeAuditTicket, DogeAotAudit::Name(Result), Region->FileInfo.FileId,
                       GuestRIP - Region->FileStartVA, FeatureHash.HostFeaturesHash,
-                      FeatureHash.ProcessFeaturesHash, Hit->HostCode.size(), CompiledCode.Size,
+                      ProcessFeatureBits, Hit->HostCode.size(), CompiledCode.Size,
                       Hit->EntryPointRIPs.size(), Hit->GuestPages.size());
     // Do not replace the sampled disk entry. Preserve it for comparison in
     // a later run; the real freshly compiled block is used by the guest.

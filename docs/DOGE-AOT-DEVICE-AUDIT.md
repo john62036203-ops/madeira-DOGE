@@ -23,7 +23,9 @@ No extra nested compilation. The sampled cached entry is not replaced.
 Normal fresh compiled guest code executes even when the comparison is unequal;
 other hits, the default/off path and other applications behave normally.
 No executable data is exported or imported by this diagnostic. The log marker
-includes file ID, RVA, effective host/process feature hashes and result
+includes file ID, RVA, effective host feature hash and explicit process feature
+bits (HostType in bits 0–1, Is64BitMode in bit 2, SVE128/SVE256 in bits 3–4;
+reserved bits excluded), and result
 (equal/bytes/size/entries/pages/bounds); no code bytes are logged. A missing
 marker is inconclusive, and unequal results are not automatically corruption.
 Normal checksum still must match f6f20020/728db13a. Record full logs.
