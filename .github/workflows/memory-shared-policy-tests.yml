@@ -8,6 +8,7 @@ on:
       - 'tools/test-memory-shared.py'
       - 'tools/patch-memory-ring.py'
       - 'tools/test-memory-ring.py'
+      - 'tests/host/check-ring-share.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,9 +36,11 @@ jobs:
           python3 tools/patch-memory-shared.py shader madeira-d3d12/src/pe/madeira_d3d12.c
           python3 tools/patch-memory-shared.py shader madeira-d3d12/src/pe/madeira_d3d12.c
           python3 tools/test-memory-shared.py build/ntdll-unix/virtual_ios.c madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tests/host/check-ring-share.py
           python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
           python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
           python3 tools/test-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tests/host/check-ring-share.py
       - name: Pinned native DXMT op7 policy
         shell: bash
         run: |

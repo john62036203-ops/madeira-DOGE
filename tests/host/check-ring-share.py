@@ -49,9 +49,14 @@ print('PASS: a replay parks its chunks with ring-share, the commit retires them 
 
 pieces = ''.join(function(sig) for sig in (
     'static UINT64 mad_gpu_completed(struct mad_device *d) {',
-    'static int mad_ring_chunk_get(struct mad_device *d, struct mad_ringchunk *out) {',
     'static void mad_ring_retire(struct mad_device *d, struct mad_list *l, UINT64 serial) {',
 ))
+# Include the newly added production dependencies when the opt-in trim overlay
+# has been applied. The legacy replay workload below leaves the new option off.
+trim_start = src.find('/* DOGE ring pressure trim:')
+if trim_start != -1:
+    pieces += src[trim_start:src.index('static int mad_ring_chunk_get(', trim_start)]
+pieces += function('static int mad_ring_chunk_get(struct mad_device *d, struct mad_ringchunk *out) {')
 pieces += src[src.index('static int g_ring_share = -1;'):src.index('/* At the end of a replay: the list')]
 pieces += function('static void mad_ring_park(struct mad_queue *q, struct mad_list *l) {')
 pieces += function('static void mad_ring_unpark(struct mad_queue *q, UINT64 serial) {')
@@ -73,6 +78,24 @@ static void EnterCriticalSection(CRITICAL_SECTION *c) { (void)c; }
 static void LeaveCriticalSection(CRITICAL_SECTION *c) { (void)c; }
 static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
 static LONG InterlockedDecrement(volatile LONG *p) { return --*p; }
+static LONG InterlockedCompareExchange(volatile LONG *p, LONG x, LONG expect) {
+    LONG old = *p; if (old == expect) *p = x; return old;
+}
+static LONG64 InterlockedCompareExchange64(volatile LONG64 *p, LONG64 x, LONG64 expect) {
+    LONG64 old = *p; if (old == expect) *p = x; return old;
+}
+static LONG InterlockedExchange(volatile LONG *p, LONG x) {
+    LONG old = *p; *p = x; return old;
+}
+static LONG64 InterlockedExchangeAdd64(volatile LONG64 *p, LONG64 x) {
+    LONG64 old = *p; *p += x; return old;
+}
+static UINT64 GetTickCount64(void) { FAIL("default-off ring pressure queried clock\\n"); }
+struct madeira_ctl_args { unsigned op, ret; UINT64 ptr, len; char name[160]; };
+static void MadeiraCtl(struct madeira_ctl_args *a) {
+    (void)a; FAIL("default-off ring pressure queried native headroom\\n");
+}
+static volatile LONG g_cb_errors;
 #define MAD_ARG_RING_BYTES (64u * 1024u)
 ''' + slot_bytes + r'''
 enum { WMTResourceStorageModeShared = 0 };
@@ -86,6 +109,8 @@ struct mad_device {
     CRITICAL_SECTION ring_lock; obj_handle_t mtl_device, gpu_event;
     struct mad_ringchunk *ring_pool, *ring_retired;
     unsigned nring_pool, ring_pool_cap, nring_retired, ring_retired_cap;
+    LONG queue_poisoned, queues_recreated;
+    LONG64 gpu_serial_failed;
 };
 struct mad_queue { struct mad_device *device; UINT64 batches, batch_serial[64], last_serial;
                    struct mad_ringchunk *ring_parked; unsigned nring_parked, ring_parked_cap; };
@@ -110,7 +135,7 @@ static obj_handle_t MTLDevice_newBuffer(obj_handle_t dev, struct WMTBufferInfo *
     bi->memory.ptr = mem; bi->gpu_address = 0x1000000ull * (chunks_made + 1);
     return ++chunks_made;
 }
-static void NSObject_release(obj_handle_t o) { (void)o; }
+static void NSObject_release(obj_handle_t o) { (void)o; FAIL("default-off replay released a chunk\n"); }
 static int mad_grow(void **p, unsigned *cap, unsigned need, size_t sz) {
     if (need > *cap) { unsigned n = *cap ? *cap * 2 : 16; while (n < need) n *= 2; *p = realloc(*p, (size_t)n * sz); *cap = n; }
     return *p != NULL;
