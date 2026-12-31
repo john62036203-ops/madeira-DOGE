@@ -117,3 +117,49 @@ jobs:
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' | grep -Fx "$tag"
           echo "Published $tag SHA256 $digest; previous releases retained."
+
+      - name: Update SideStore and BariStore source after verified publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ steps.verified.outputs.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > source-release.json
+          gh api "repos/$GITHUB_REPOSITORY/contents/doge-source.json?ref=main" > source-current.json
+          python3 - <<'PY'
+          import base64, hashlib, json, os, plistlib, re, zipfile
+          n = int(os.environ['BUILD_NUMBER'])
+          r = json.load(open('source-release.json'))
+          assert r['tag_name'] == f'build-{n}' and not r['draft'] and not r['prerelease']
+          a, = r['assets']
+          filename = 'com.willfaust.mythicemu.ipa'
+          assert a['name'] == filename and a['state'] == 'uploaded'
+          digest = hashlib.file_digest(open(filename, 'rb'), 'sha256').hexdigest()
+          assert a['digest'] == 'sha256:' + digest and a['size'] == os.path.getsize(filename)
+          with zipfile.ZipFile(filename) as z:
+              p, = [x for x in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', x)]
+              info = plistlib.loads(z.read(p))
+          assert info['CFBundleIdentifier'] == 'com.willfaust.mythicemu'
+          assert str(info['CFBundleVersion']) == str(n)
+          assert info['CFBundleShortVersionString'] == f'0.1.{n}'
+          old = json.load(open('source-current.json'))
+          feed = json.loads(base64.b64decode(old['content']))
+          app, = feed['apps']
+          assert app['bundleIdentifier'] == info['CFBundleIdentifier']
+          assert all(int(v['buildVersion']) <= n for v in app['versions']), 'Do not downgrade the feed'
+          v = dict(version=info['CFBundleShortVersionString'], buildVersion=str(n),
+                   date=r['published_at'], size=a['size'], sha256=digest,
+                   localizedDescription=f'正式發布 #{n}：CI 建置驗證通過，實機效能待確認。',
+                   minOSVersion=info.get('MinimumOSVersion', '26.0'), downloadURL=a['browser_download_url'])
+          app['versions'] = [v] + [x for x in app['versions'] if x['buildVersion'] != str(n)]
+          app.update(version=v['version'], versionDate=v['date'], versionDescription=v['localizedDescription'],
+                     size=v['size'], downloadURL=v['downloadURL'], minOSVersion=v['minOSVersion'])
+          data = (json.dumps(feed, indent=2, ensure_ascii=False) + '\n').encode()
+          payload = dict(message=f'Update DOGE app source to #{n}', branch='main',
+                         sha=old['sha'], content=base64.b64encode(data).decode())
+          json.dump(payload, open('source-update.json', 'w'))
+          PY
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/doge-source.json" --input source-update.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/contents/doge-source.json?ref=main" --jq .content | base64 -d > source-published.json
+          python3 -c 'import json,os; a=json.load(open("source-published.json"))["apps"][0]; assert a["versions"][0]["buildVersion"]==os.environ["BUILD_NUMBER"]; print("Verified DOGE source",a["version"])'
