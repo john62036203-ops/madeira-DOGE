@@ -1,0 +1,119 @@
+name: Publish verified Madeira IPA
+on:
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Successful exvs2 Build Madeira IPA workflow run ID
+        required: true
+        type: string
+      notes:
+        description: Release notes (device performance is not verified by CI)
+        required: false
+        type: string
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: madeira-verified-ipa-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'john62036203-ops/madeira-DOGE' && github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate successful exvs2 build and download its exact artifact
+        id: verified
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs['run-id'] }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" > artifacts.json
+          python3 - <<'PY'
+          import json, os, re
+          run=json.load(open('run.json'))
+          assert run['id']==int(os.environ['RUN_ID'])
+          assert run['status']=='completed' and run['conclusion']=='success'
+          assert run['head_branch']=='exvs2' and run['head_repository']['full_name']==os.environ['GITHUB_REPOSITORY']
+          assert run['path'].split('@')[0]=='.github/workflows/build-ipa.yml'
+          number=run['run_number']
+          sha=run['head_sha']
+          assert isinstance(number,int) and number>0 and re.fullmatch('[0-9a-f]{40}',sha)
+          candidates=[a for a in json.load(open('artifacts.json'))['artifacts'] if a['name']==f'madeira-0.1.{number}-unsigned-ipa' and not a['expired']]
+          assert len(candidates)==1
+          a=candidates[0]
+          assert a['workflow_run']['head_sha']==sha and a['workflow_run']['id']==run['id']
+          assert re.fullmatch('sha256:[0-9a-f]{64}',a['digest'])
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write(f"number={number}\nsha={sha}\nartifact={a['id']}\ndigest={a['digest'].split(':')[1]}\n")
+          PY
+      - name: Download and check the exact IPA
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.verified.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
+          python3 - <<'PY'
+          import hashlib,json,os,plistlib,shutil,zipfile
+          run=json.load(open('run.json')); n=run['run_number']
+          a=next(a for a in json.load(open('artifacts.json'))['artifacts'] if a['name']==f'madeira-0.1.{n}-unsigned-ipa' and not a['expired'])
+          assert os.path.getsize('artifact.zip')==a['size_in_bytes']
+          assert hashlib.file_digest(open('artifact.zip','rb'),'sha256').hexdigest()==a['digest'].split(':')[1]
+          with zipfile.ZipFile('artifact.zip') as z:
+              assert z.testzip() is None
+              members=[x for x in z.infolist() if not x.is_dir() and x.filename.endswith('.ipa')]
+              assert len(members)==1
+              with z.open(members[0]) as src,open('com.willfaust.mythicemu.ipa','wb') as dst: shutil.copyfileobj(src,dst)
+          with zipfile.ZipFile('com.willfaust.mythicemu.ipa') as z:
+              assert z.testzip() is None
+              import re
+              plists=[x for x in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist',x)]
+              assert len(plists)==1
+              p=plistlib.loads(z.read(plists[0]))
+              assert p['CFBundleIdentifier']=='com.willfaust.mythicemu'
+              assert str(p['CFBundleVersion'])==str(n),p['CFBundleVersion']
+              prefix=plists[0].removesuffix('Info.plist')
+              assert z.getinfo(prefix+'arm64ec-windows/xtajit64-fex2612.dll').file_size>0
+              assert z.getinfo(prefix+p['CFBundleExecutable']).file_size>0
+          print('Verified artifact digest, IPA CRC, bundle, build number, executable and FEX-2612')
+          PY
+      - name: Publish without deleting previous releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          BUILD_NUMBER: ${{ steps.verified.outputs.number }}
+          BUILD_SHA: ${{ steps.verified.outputs.sha }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          tag="build-$BUILD_NUMBER"
+          file=com.willfaust.mythicemu.ipa
+          digest=$(sha256sum "$file" | cut -d' ' -f1)
+          size=$(stat -c %s "$file")
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+          python3 - <<'PY'
+          import json,os,re
+          rs=json.load(open('releases.json')); n=int(os.environ['BUILD_NUMBER'])
+          assert not any(r['tag_name']==f'build-{n}' for r in rs),'Release already exists; do not replace'
+          nums=[int(r['tag_name'][6:]) for r in rs if not r['draft'] and re.fullmatch(r'build-[0-9]+',r['tag_name'])]
+          assert not nums or n>max(nums),'Refusing to make an older build latest'
+          PY
+          gh release create "$tag" "$file" --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" --title "Madeira 0.1.$BUILD_NUMBER" --notes "${NOTES:-Verified exvs2 build $BUILD_NUMBER. CI passed; device results pending.}" --draft
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > draft.json
+          TAG="$tag" SHA="$BUILD_SHA" SIZE="$size" DIGEST="$digest" python3 - <<'PY'
+          import json,os
+          rs=[r for r in json.load(open('draft.json')) if r['tag_name']==os.environ['TAG']]
+          assert len(rs)==1 and rs[0]['draft'] and rs[0]['target_commitish']==os.environ['SHA']
+          a=rs[0]['assets']; assert len(a)==1 and a[0]['name']=='com.willfaust.mythicemu.ipa'
+          assert a[0]['state']=='uploaded' and a[0]['size']==int(os.environ['SIZE']) and a[0]['digest']=='sha256:'+os.environ['DIGEST']
+          PY
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' | grep -Fx "$tag"
+          echo "Published $tag SHA256 $digest; previous releases retained."
