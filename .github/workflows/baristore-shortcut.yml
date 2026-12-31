@@ -1,0 +1,32 @@
+name: BariStore Shortcut Signing
+on:
+  push:
+    branches: [tools/baristore-shortcut]
+    paths: ['.github/workflows/baristore-shortcut.yml']
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Test Apple-supported signature
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          d = {
+            "WFWorkflowActions": [{"WFWorkflowActionIdentifier":"is.workflow.actions.comment","WFWorkflowActionParameters":{"WFCommentActionText":"BariStore shortcut signing check"}}],
+            "WFWorkflowClientVersion":"4000",
+            "WFWorkflowMinimumClientVersion":900,
+            "WFWorkflowIcon":{"WFWorkflowIconStartColor":4282601983,"WFWorkflowIconGlyphNumber":59511},
+            "WFWorkflowTypes":[],
+            "WFWorkflowInputContentItemClasses":[],
+            "WFWorkflowName":"BariStore Signing Check"
+          }
+          with open("probe.shortcut","wb") as f: plistlib.dump(d,f,fmt=plistlib.FMT_BINARY)
+          PY
+          plutil -lint probe.shortcut
+          shortcuts sign --mode anyone --input probe.shortcut --output probe-signed.shortcut
+          test -s probe-signed.shortcut
+          file probe-signed.shortcut
