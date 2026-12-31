@@ -1,0 +1,64 @@
+{
+  "name": "Madeira-DOGE",
+  "identifier": "com.madeira.doge.source",
+  "subtitle": "DOGE 正式版本更新來源",
+  "description": "Madeira-DOGE releases.",
+  "iconURL": "https://raw.githubusercontent.com/camhoc/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "website": "https://github.com/john62036203-ops/madeira-DOGE",
+  "sourceURL": "https://raw.githubusercontent.com/john62036203-ops/madeira-DOGE/main/doge-source.json",
+  "featuredApps": [
+    "com.willfaust.mythicemu"
+  ],
+  "apps": [
+    {
+      "name": "Madeira DOGE",
+      "bundleIdentifier": "com.willfaust.mythicemu",
+      "developerName": "Madeira-DOGE",
+      "subtitle": "Madeira-DOGE 正式建置",
+      "localizedDescription": "Madeira-DOGE Windows 遊戲相容層；本來源只列出已發布的正式建置。",
+      "iconURL": "https://raw.githubusercontent.com/camhoc/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#7B68EE",
+      "version": "0.1.965",
+      "versionDate": "2026-12-31T03:12:33Z",
+      "versionDescription": "正式發布 #965：CI 建置驗證通過，實機效能待確認。",
+      "size": 171844144,
+      "downloadURL": "https://github.com/john62036203-ops/madeira-DOGE/releases/download/build-965/com.willfaust.mythicemu.ipa",
+      "minOSVersion": "26.0",
+      "versions": [
+        {
+          "version": "0.1.965",
+          "buildVersion": "965",
+          "date": "2026-12-31T03:12:33Z",
+          "size": 171844144,
+          "sha256": "efebc85d1567c1fcdb4215ba4152b758c0391dcff4637a530a3d37a36b0c3c09",
+          "localizedDescription": "正式發布 #965：CI 建置驗證通過，實機效能待確認。",
+          "minOSVersion": "26.0",
+          "downloadURL": "https://github.com/john62036203-ops/madeira-DOGE/releases/download/build-965/com.willfaust.mythicemu.ipa"
+        },
+        {
+          "version": "0.1.960",
+          "buildVersion": "960",
+          "date": "2026-12-30T13:55:37Z",
+          "size": 171838599,
+          "sha256": "0bbc2cc16e387886d621e330ae24d1598effa086bb5cb12104cd9ebbf010de14",
+          "localizedDescription": "保留原本 #960 正式發布，供既有安裝移交或回退。",
+          "minOSVersion": "26.0",
+          "downloadURL": "https://github.com/john62036203-ops/madeira-DOGE/releases/download/build-960/com.willfaust.mythicemu.ipa"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.developer.kernel.extended-virtual-addressing",
+          "com.apple.developer.kernel.increased-memory-limit",
+          "com.apple.developer.kernel.increased-debugging-memory-limit",
+          "com.apple.security.cs.allow-jit",
+          "get-task-allow"
+        ],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Madeira uses the local network to pair with this device for JIT, without a computer."
+        }
+      }
+    }
+  ],
+  "news": []
+}
