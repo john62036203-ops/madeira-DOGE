@@ -63,6 +63,8 @@ jobs:
           sha256sum app/Madeira/arm64ec-windows/xtajit64-fex2612.dll | tee logs/runtime-dll-sha256.txt
           grep -aFq '[fex-diskcache] requested' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -aFq '[doge-aot-audit] relocated parity' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          grep -aFq '[doge-aot-audit] detail ticket=' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          grep -aFq '[doge-aot-audit] page-detail ticket=' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -F 'AOT device audit applied' logs/ios-runtime.txt
           # This job does not package or publish an IPA.
           grep -aFq '[fex-lazy-index]' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll

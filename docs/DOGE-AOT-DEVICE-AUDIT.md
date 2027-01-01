@@ -32,3 +32,36 @@ Normal checksum still must match f6f20020/728db13a. Record full logs.
 This is intentionally a correctness experiment, not a benchmark; latency for
 audited hits includes fresh JIT. Even all equal does not prove FXCC producer
 identity, mapped-code allocation ownership or full native AOT.
+
+## Device result 2027-01-01 / build 966; next bounded diagnostic
+
+Two independently launched runs of the owned probe on iPhone17,2 returned
+the expected checksums. Both used FEX 2612, the same FOZ namespace
+`782facff9b2750b4`, host hash `3b764` and process hash `07`.
+The second run audited 128 actual relocated hits: 124 equal, three byte
+mismatches (RVA 0x1020, 0x4290, 0x1420) and one page-set mismatch
+(RVA 0x1fb0). No size, entry or bounds mismatch. These logs do not prove
+portable mapped AOT or that a difference is benign. The live JIT result
+was executed for sampled hits, so the checksums do not validate execution
+of the unequal cached code. The audit's timings are not performance data.
+
+The decoder's CodePages includes conservative maximum-instruction-length
+page touches; FOZ reconstructs pages from exact hashed guest extents.
+This may explain a live-only page but requires actual set evidence.
+The JIT also emits relocations, exit-link data, and a metadata tail;
+a full byte comparison alone cannot locate a difference.
+
+For a non-equal byte/page result only, the next audit emits bounded
+mismatch counts and first eight byte offsets (no byte values), counts
+of differences in live literal relocation ranges and possible four-
+instruction move windows, metadata tail/other counts; and both page-set
+counts, cached-only/live-only counts and first unmatched page deltas
+from the guest entry's page (unsigned two's-complement for negative
+deltas). A zero delta is meaningful only when the respective count is
+nonzero. Classification is explanatory, not an equivalence rule.
+Unsupported/invalid/truncated relocation range lists are marked invalid.
+All original comparisons, ownership rules, default/off paths, JIT
+fallback, and no-external-import guard remain intact. Normal/sanitized
+unit tests cover byte offsets, relocation classifications, page
+supersets, range overflow, bounds and independent differences. The
+cross-build checks the real DLL contains both diagnostic markers.

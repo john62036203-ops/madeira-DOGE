@@ -16,7 +16,8 @@ def once(old, new):
         raise ValueError("unexpected anchor: "+old)
     s = s.replace(old, new, 1)
 if MARKER in s:
-    if s.count(MARKER) != 1 or not h.exists() or h.read_text()!=header:
+    if (s.count(MARKER) != 1 or s.count("[doge-aot-audit] detail ticket=") != 1 or
+        s.count("[doge-aot-audit] page-detail ticket=") != 1 or not h.exists() or h.read_text()!=header):
         raise ValueError("inconsistent audit patch")
     print("AOT device audit already applied")
     sys.exit(0)
@@ -69,6 +70,54 @@ once('  // Disk Cache\n  if (!CodeCache.IsGeneratingCache) {', '''#ifdef FEX_IOS
                       GuestRIP - Region->FileStartVA, FeatureHash.HostFeaturesHash,
                       ProcessFeatureBits, Hit->HostCode.size(), CompiledCode.Size,
                       Hit->EntryPointRIPs.size(), Hit->GuestPages.size());
+    // Explain byte/page mismatches without changing the original comparison
+    // or recording executable bytes. Only the self-owned probe can get here.
+    if (Result == DogeAotAudit::Result::Bytes || Result == DogeAotAudit::Result::Pages) {
+      using namespace DogeAotAudit;
+      std::array<RelocRange, 256> Ranges {};
+      size_t Count = 0;
+      bool Complete = DebugData && DebugData->Relocations;
+      if (Complete) {
+        for (const auto& R : *DebugData->Relocations) {
+          if (Count == Ranges.size()) { Complete = false; break; }
+          size_t Width = 0;
+          RelocKind Kind = RelocKind::Literal;
+          switch (R.Header.Type) {
+            case FEXCore::CPU::RelocationTypes::RELOC_NAMED_SYMBOL_LITERAL:
+            case FEXCore::CPU::RelocationTypes::RELOC_GUEST_RIP_LITERAL:
+            case FEXCore::CPU::RelocationTypes::RELOC_GUEST_PATCHABLE_RIP_LITERAL:
+              Width = 8; break;
+            case FEXCore::CPU::RelocationTypes::RELOC_NAMED_THUNK_MOVE:
+            case FEXCore::CPU::RelocationTypes::RELOC_GUEST_RIP_MOVE:
+            case FEXCore::CPU::RelocationTypes::RELOC_GUEST_PATCHABLE_DATA_MOVE:
+            case FEXCore::CPU::RelocationTypes::RELOC_GUEST_PATCHABLE_RIP_MOVE:
+            case FEXCore::CPU::RelocationTypes::RELOC_GUEST_PATCHABLE_CRC_MOVE:
+              Width = 16; Kind = RelocKind::MoveWindow; break;
+            default: Complete = false; break;
+          }
+          if (!Complete) break;
+          Ranges[Count++] = {static_cast<size_t>(R.Header.Offset), Width, Kind};
+        }
+      }
+      uint32_t Tail = 0;
+      if (CompiledCode.BlockBegin && CompiledCode.Size >= sizeof(Tail))
+        std::memcpy(&Tail, CompiledCode.BlockBegin, sizeof(Tail));
+      const auto D = Explain(*Hit, CompiledCode, CodePages,
+                             std::span<const RelocRange>(Ranges.data(), Count), Tail,
+                             sizeof(FEXCore::CPU::CPUBackend::JITCodeTail), Complete);
+      if (D.Valid) {
+        LogMan::Msg::IFmt("[doge-aot-audit] detail ticket={} changed={} literal={} move-window={} tail-or-metadata={} other={} reloc-valid={} tail-valid={} tail-offset={:#x} first-count={} offsets={:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}",
+                          DogeAuditTicket, D.ByteCount, D.LiteralCount, D.MoveWindowCount, D.TailCount, D.OtherCount,
+                          D.RelocsValid, D.TailValid, Tail, D.FirstCount, D.FirstOffsets[0], D.FirstOffsets[1],
+                          D.FirstOffsets[2], D.FirstOffsets[3], D.FirstOffsets[4], D.FirstOffsets[5], D.FirstOffsets[6], D.FirstOffsets[7]);
+        // Output only relative guest page coordinates, not ASLR addresses.
+        const uint64_t PageBase = GuestRIP & ~uint64_t(4095);
+        LogMan::Msg::IFmt("[doge-aot-audit] page-detail ticket={} cached={} live={} cached-only={} live-only={} first-cached-only-delta={:#x} first-live-only-delta={:#x}",
+                          DogeAuditTicket, D.CachedPageCount, D.LivePageCount, D.CachedOnly, D.LiveOnly,
+                          D.CachedOnly ? D.FirstCachedOnly - PageBase : uint64_t(0),
+                          D.LiveOnly ? D.FirstLiveOnly - PageBase : uint64_t(0));
+      }
+    }
     // Do not replace the sampled disk entry. Preserve it for comparison in
     // a later run; the real freshly compiled block is used by the guest.
     DiskCacheGuestCodeKey.reset();
