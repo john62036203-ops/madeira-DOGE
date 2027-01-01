@@ -1,0 +1,64 @@
+name: FEX2612 guest callret correctness oracle (developer only)
+on:
+  push:
+    branches: [research/fex2612-callret-elide]
+    paths:
+      - 'tools/probes/doge-callret-probe.cpp'
+      - 'tools/probes/doge-callret-probe.rc'
+      - '.github/workflows/fex2612-callret-windows-oracle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: callret-windows-oracle-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-x64-oracle:
+    if: github.repository == 'john62036203-ops/madeira-DOGE' && github.ref_name == 'research/fex2612-callret-elide'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build static CRT x64 synthetic guest fixture
+        shell: cmd
+        run: |
+          @echo off
+          setlocal
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL (
+            echo MSVC toolchain not found
+            exit /b 1
+          )
+          call "%VSINSTALL%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          mkdir oracle
+          rc /nologo /fo oracle\probe.res tools\probes\doge-callret-probe.rc
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /FAs /Faoracle\probe.asm /Feoracle\doge-callret-probe.exe /Fooracle\probe.obj tools\probes\doge-callret-probe.cpp oracle\probe.res /link user32.lib /OPT:NOICF
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /DDOGE_SMC_DEFAULT /Feoracle\doge-callret-smc-probe.exe /Fooracle\smc.obj tools\probes\doge-callret-probe.cpp oracle\probe.res /link user32.lib /OPT:NOICF
+          if errorlevel 1 exit /b 1
+          dumpbin /headers oracle\doge-callret-probe.exe > oracle\guest-pe-headers.txt
+          if errorlevel 1 exit /b 1
+      - name: Run native x64 Windows reference computations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Select-String -Path oracle/guest-pe-headers.txt -Pattern '8664 machine \(x64\)')) { throw 'Not an x64 guest binary' }
+          & ./oracle/doge-callret-probe.exe --ci | Tee-Object -FilePath oracle/native-default.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Default fixture failed' }
+          if (-not (Select-String -Path oracle/native-default.txt -Pattern 'DOGE_CALLRET_PROBE_V1 PASS failures=0 digest=18cdd8f04f3ccd9c')) { throw 'Default checksum mismatch' }
+          & ./oracle/doge-callret-smc-probe.exe --ci | Tee-Object -FilePath oracle/native-smc.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Optional SMC fixture failed' }
+          if (-not (Select-String -Path oracle/native-smc.txt -Pattern 'DOGE_CALLRET_PROBE_V1 PASS failures=0 digest=2ebdcb5f59c96d27')) { throw 'SMC checksum mismatch' }
+          Get-FileHash oracle/doge-callret-probe.exe, oracle/doge-callret-smc-probe.exe -Algorithm SHA256 | Format-List | Out-File oracle/sha256.txt
+          Remove-Item oracle/*.obj, oracle/*.res
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: doge-callret-windows-x64-oracle
+          path: oracle/
+          if-no-files-found: warn
+          retention-days: 7
