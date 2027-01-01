@@ -110,7 +110,12 @@ overlay section-skip "$S"
 overlay apple-features "$S"
 echo "  $applied applied; skipped (anchors moved in FEX-2612):${skipped:- none}"
 echo "  not applied by design: avx (in the patch), code-max (in the patch), trace-tail (diagnostic),"
-echo "  ec-* / callret-lean / callret-elide / ec-callret-pop / alias-granules / bcd653 (anchors gone in FEX-2612)"
+echo "  ec-* / callret-lean / ec-callret-pop / alias-granules / bcd653 (anchors gone in FEX-2612)"
+
+# Exact-pin ARM64EC emitter test switch. Fail closed if any source anchor changed.
+PYTHONDONTWRITEBYTECODE=1 python3 "$R/tools/test-fex2612-callret-elide.py" "$S"
+python3 "$R/tools/patch-fex2612-ios-callret-elide.py" "$S"
+python3 "$R/tools/patch-fex2612-ios-callret-elide.py" "$S" # idempotency gate
 
 # This overlay is required for safe iOS disk-cache reads/writes. A moved
 # anchor must fail this optional DLL build rather than ship an unsafe cache.
@@ -148,6 +153,10 @@ if [ -f "$REG" ]; then
 fi
 LC_ALL=C grep -aFq '[fex-diskcache] requested' "$B/Bin/libarm64ecfex.dll" || {
     echo "::error::FEX-2612 DLL lacks the disk-cache overlay marker"
+    exit 1
+}
+LC_ALL=C grep -aFq 'callret-elide-2612-v1 madeira-doge' "$B/Bin/libarm64ecfex.dll" || {
+    echo "::error::FEX-2612 DLL lacks callret-elide marker"
     exit 1
 }
 cp "$B/Bin/libarm64ecfex.dll" "$OUT"
