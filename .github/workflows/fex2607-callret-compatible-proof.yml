@@ -1,0 +1,71 @@
+name: FEX2607 stable CALLRET compatibility proof (developer only)
+on:
+  push:
+    branches: [dev/fex2607-callret-proof]
+    paths:
+      - '.github/workflows/fex2607-callret-compatible-proof.yml'
+      - 'tools/patch-fex2607-callret-proof-build.py'
+      - 'tools/patch-fex2607-callret-av-guard.py'
+      - 'tools/test-fex2607-callret-av-guard.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fex2607-callret-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regular-fex:
+    if: github.repository == 'john62036203-ops/madeira-DOGE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native guard oracle
+        run: python3 tools/test-fex2607-callret-av-guard.py
+      - name: Prepare actual regular FEX submodule and pinned compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive --depth 1 FEX
+          test "$(git -C FEX rev-parse HEAD)" = 3bec2ac498bf78156ab47c0c194b0e8cb2849756
+          mkdir -p "$RUNNER_TEMP/fex2607" logs
+          git -C FEX submodule status > logs/fex-deps.txt
+          cd "$RUNNER_TEMP/fex2607"
+          curl --fail --location --retry 3 --max-time 180 -o llvm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20260421/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo 'f8b8cce779affeab47bcaec6ce6e9e768b166094a366123ef64b2d0b389cc121  llvm.tar.xz' | sha256sum -c -
+          tar -xf llvm.tar.xz
+          echo "MINGW=$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_ENV"
+          echo "$PWD/llvm-mingw-20260421-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+          echo "FEX_ARM64EC_BUILD=$PWD/build" >> "$GITHUB_ENV"
+      - name: Reproduce stable fallback and isolate CALLRET-only build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
+          python3 tools/patch-fex2607-callret-proof-build.py .
+          bash -n tools/build-xtajit64-regular-proof.local.sh
+          status=0
+          bash tools/build-xtajit64-regular-proof.local.sh > logs/regular-runtime.txt 2>&1 || status=$?
+          tail -100 logs/regular-runtime.txt
+          for suffix in cfg.log build.log regular-baseline.log regular-elide.log; do
+            [[ ! -f "$FEX_ARM64EC_BUILD.$suffix" ]] || cp "$FEX_ARM64EC_BUILD.$suffix" "logs/$suffix"
+          done
+          test "$status" -eq 0
+          grep -F 'Regular FEX fallback contract built' logs/regular-runtime.txt
+          grep -F 'Regular FEX CALLRET-only module cross-build PASS' logs/regular-runtime.txt
+          grep -aFq 'callret-elide-v1 madeira-bcd enabled=' app/Madeira/arm64ec-windows/xtajit64.dll
+          ! grep -aFq '[fex-pause] PAUSE is YIELD and every' app/Madeira/arm64ec-windows/xtajit64.dll
+          sha256sum "$FEX_ARM64EC_BUILD.regular-baseline.dll" app/Madeira/arm64ec-windows/xtajit64.dll | tee logs/dll-sha256.txt
+          llvm-readobj --coff-exports "$FEX_ARM64EC_BUILD.regular-baseline.dll" | awk '$1 == "Name:" {print $2}' | sort > logs/baseline-exports.txt
+          llvm-readobj --coff-exports app/Madeira/arm64ec-windows/xtajit64.dll | awk '$1 == "Name:" {print $2}' | sort > logs/candidate-exports.txt
+          diff -u logs/baseline-exports.txt logs/candidate-exports.txt
+          # Developer evidence only, no IPA or executable-module artifact.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fex2607-callret-proof-diagnostics
+          path: logs/
+          retention-days: 3
+          if-no-files-found: warn
