@@ -166,10 +166,12 @@ ma="namespace Exception {\nclass ECSyscallHandler;\n}"
 assert ms.count(ma)==1, "owned seed: moved module anchor"
 ms=ms.replace(ma,ma+"""
 #ifdef FEX_IOS_HOST
+// Wine winternl API; this llvm-mingw SDK omits the declaration.
+extern "C" NTSYSAPI NTSTATUS WINAPI NtReadVirtualMemory(HANDLE,const void*,void*,SIZE_T,SIZE_T*);
 extern "C" bool DogeAotReadOwnText(uintptr_t Address, void* Out, size_t Length) {
   if (!Address || !Out || Length!=0x4736) return false;
   SIZE_T Copied=0;
-  return NtReadVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Address),
+  return NtReadVirtualMemory(NtCurrentProcess(), reinterpret_cast<const void*>(Address),
                              Out, Length, &Copied)==0 && Copied==Length;
 }
 #endif
