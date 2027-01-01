@@ -33,6 +33,7 @@ else:
     raise AssertionError("moved anchor did not fail closed")
 branch = "FEXCore/Source/Interface/Core/JIT/BranchOps.cpp"
 jit = "FEXCore/Source/Interface/Core/JIT/JIT.cpp"
+module_cpp = "Source/Windows/ARM64EC/Module.cpp"
 
 def extract(src, start, end, offset=0):
     i = src.index(start, offset)
@@ -120,6 +121,37 @@ void Bind(ARMEmitter::ForwardLabel*) {}
 cpp += snippets(sources[branch], sources[jit], "old")
 cpp += snippets(updated[branch], updated[jit], "new")
 cpp += r'''
+namespace FEX::Windows::CallRetStack {
+unsigned FaultCalls = 0;
+bool HandleAccessViolation(void*, uint64_t address, uint64_t& x17) {
+  ++FaultCalls;
+  if (address != 1) return false;
+  x17 = 1234;
+  return true;
+}
+}
+unsigned FaultLogs = 0;
+'''
+def fault_case(src, name, start):
+    snippet = extract(src, start, "    if (FEX::Windows::JITGuardPage::HandleJITGuardPage")
+    return f"""
+bool fault_{name}(uint64_t FaultAddress, uint64_t& x17) {{
+  struct Context {{ uint64_t& X17; }} ctx{{x17}};
+  auto* NativeContext = &ctx;
+  void* Thread = nullptr;
+  constexpr bool IosDeferAvLog = true;
+  auto IosLogAv = [] {{ ++FaultLogs; }};
+{snippet}
+  return false;
+}}
+"""
+cpp += fault_case(sources[module_cpp], "old",
+                  "    if (FEX::Windows::CallRetStack::HandleAccessViolation")
+cpp += fault_case(updated[module_cpp], "ios", "#ifdef FEX_IOS_HOST\n    // When elided, x17")
+cpp += "#undef FEX_IOS_HOST\n"
+cpp += fault_case(updated[module_cpp], "nonios", "#ifdef FEX_IOS_HOST\n    // When elided, x17")
+cpp += "#define FEX_IOS_HOST\n"
+cpp += r'''
 int main(int argc, char**) {
   // Each binary execution gets a fresh static return-trust decision.
   if (argc == 1) {
@@ -138,6 +170,14 @@ int main(int argc, char**) {
     ret_new(); assert(seq == expected);
     assert(marker_old() == marker_new());
     assert((marker_new() == std::pair<unsigned,unsigned>{12,8}));
+    for (uint64_t address : {0,1}) {
+      using FEX::Windows::CallRetStack::FaultCalls;
+      uint64_t x17 = 99; FaultCalls = FaultLogs = 0;
+      bool handled = fault_old(address,x17);
+      auto old_x17=x17; auto old_calls=FaultCalls; auto old_logs=FaultLogs;
+      x17=99; FaultCalls=FaultLogs=0;
+      assert(fault_ios(address,x17) == handled && x17 == old_x17 && FaultCalls == old_calls && FaultLogs == old_logs);
+    }
     std::cout << "OFF recording agrees with exact baseline (direct, indirect, RET, marker)\n";
   }
   IosCallRetStackElided = 1;
@@ -147,6 +187,14 @@ int main(int argc, char**) {
   indirect_new(false); assert(seq == "blr " && !PendingCallReturnTargetLabel);
   ret_new(); assert(seq.empty());
   assert((marker_new() == std::pair<unsigned,unsigned>{8,4}));
+  for (uint64_t address : {0,1}) {
+    using FEX::Windows::CallRetStack::FaultCalls;
+    uint64_t x17 = 99; FaultCalls=FaultLogs=0;
+    assert(!fault_ios(address,x17) && x17==99 && FaultCalls==0 && FaultLogs==0);
+    assert(fault_nonios(address,x17) == (address==1));
+    assert(x17 == (address==1 ? 1234 : 99) && FaultCalls==1);
+  }
+  std::cout << "PASS: exact AV handler recovery OFF parity; ON never consumes fault or rewrites x17; non-iOS unchanged\n";
   std::cout << "ON: direct marker retained at ADR+8/caller-4; no stack push/pop/guard or trust shortcut\n";
 }
 '''

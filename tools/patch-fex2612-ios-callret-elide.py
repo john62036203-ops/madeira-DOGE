@@ -432,6 +432,26 @@ extern "C" { alignas(8) uint64_t IosCallRetStackElided = 0; }
     ),
     "Source/Windows/ARM64EC/Module.cpp": (
         (
+"""    if (FEX::Windows::CallRetStack::HandleAccessViolation(Thread, FaultAddress, NativeContext->X17)) {
+      if (IosDeferAvLog) IosLogAv();
+      return true;
+    }
+""",
+"""#ifdef FEX_IOS_HOST
+    // When elided, x17 is ABI scratch, never a shadow-stack pointer. A fault
+    // into the retained diagnostic reservation must follow normal AV handling,
+    // not be consumed by resetting unrelated x17 and retrying the instruction.
+    const bool CallRetFaultRecovery = IosCallRetStackElided == 0;
+#else
+    constexpr bool CallRetFaultRecovery = true;
+#endif
+    if (CallRetFaultRecovery && FEX::Windows::CallRetStack::HandleAccessViolation(Thread, FaultAddress, NativeContext->X17)) {
+      if (IosDeferAvLog) IosLogAv();
+      return true;
+    }
+""",
+        ),
+        (
 """ * Defined in FEXCore Arm64Emitter.cpp, where the JIT emitters also read it. */
 extern "C" uint32_t IosTebTsdOffset;
 /* uint32_t, not bool: a 1-byte global here misaligned the adrp/ldr pair
