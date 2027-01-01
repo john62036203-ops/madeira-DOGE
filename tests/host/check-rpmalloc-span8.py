@@ -52,7 +52,14 @@ build = (root / "tools/build-xtajit64.sh").read_text()
 apply = build.index('python3 "$R/tools/patch-fex-ios-rpmalloc-span8.py"')
 rebuild = build.index("\nbuild\n", apply)
 restore = build.index("git -C FEX/External/rpmalloc checkout -- rpmalloc/rpmalloc.c", rebuild)
-assert build.index("=== unpatched rebuild") < apply < rebuild < restore < build.index('cp "$B/Bin/libarm64ecfex.dll"')
+# The regular FEX proof now saves its intermediate baseline DLL before
+# rebuilding the elision candidate. Identify the actual shipping destinations
+# rather than the first copy, and require both builds before source restoration.
+baseline_copy = build.index('cp "$B/Bin/libarm64ecfex.dll" "$B.regular-baseline.dll"', apply)
+candidate_compile = build.index('> "$B.regular-elide.log"', baseline_copy)
+ship = build.index('cp "$B/Bin/libarm64ecfex.dll" "$SHIP"')
+ship_avx = build.index('cp "$B/Bin/libarm64ecfex.dll" "$AVX"')
+assert build.index("=== unpatched rebuild") < apply < baseline_copy < candidate_compile < rebuild < restore < ship < ship_avx
 assert '--span-mb 4' in build[apply:rebuild]
 workflow = (root / '.github/workflows/build-ipa.yml').read_text()
 assert "if b'rpmalloc-span4 madeira-bcd' not in module:" in workflow
