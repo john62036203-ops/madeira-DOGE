@@ -102,12 +102,12 @@ static u64 abi_ref(u64 seed) {
       direct_ref(7,seed)+4*seed+16+64;
 }
 
-static constexpr DWORD exception_code = 0xE0422612UL;
+static constexpr DWORD doge_seh_code = 0xE0422612UL;
 static unsigned seh_frames;
 NOINLINE static void seh_raise(unsigned depth) {
   __try {
     if (depth) seh_raise(depth - 1);
-    else RaiseException(exception_code, 0, 0, nullptr);
+    else RaiseException(doge_seh_code, 0, 0, nullptr);
   } __finally {
     ++seh_frames;
   }
@@ -116,7 +116,7 @@ NOINLINE static void seh_raise(unsigned depth) {
 NOINLINE static u64 seh_probe() {
   seh_frames = 0;
   __try { seh_raise(8); }
-  __except(GetExceptionCode() == exception_code ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+  __except(GetExceptionCode() == doge_seh_code ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
     return seh_frames == 9 ? direct(5, 9) : 0;
   }
   return 0;
@@ -138,10 +138,14 @@ NOINLINE static void jump_nested(unsigned depth) {
   if (depth) { jump_nested(depth - 1); (void)anti_fold; return; }
   std::longjmp(jump_state, 23);
 }
+// Only trivial locals exist on this path; no C++ objects are crossed by longjmp.
+#pragma warning(push)
+#pragma warning(disable: 4611)
 NOINLINE static u64 jump_probe() {
   if (setjmp(jump_state) == 0) { jump_nested(12); return 0; }
   return direct(4, 8) + 23;
 }
+#pragma warning(pop)
 
 // Self-contained Win32->guest callbacks via enumeration of the fixture's own
 // RCDATA resources. No locale or desktop/window list dependency.
