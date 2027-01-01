@@ -1215,7 +1215,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: FEX/build-arm64ec
-          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v2
+          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v3
 
       - name: Build xtajit64.dll (FEX fixes, AVX opt-in)
         if: env.MINGW_OK == '1'
@@ -1235,7 +1235,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: FEX/build-arm64ec
-          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v2
+          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v3
 
       # madeira-bcd: FEX's aarch64 WOW64 module (xtajit.dll, the 32-bit CPU
       # backend) was only ever built by hand (build/fex-wow64/build.sh). Built
@@ -2327,14 +2327,23 @@ jobs:
             echo "::error::FEX-2612 disk-cache module missing from packaged app"
             exit 1
           }
-          # The opt-in CALL/RET candidate and AOT audit must actually reach the IPA.
-          for marker in 'callret-elide-2612-v1 madeira-doge' '[doge-aot-audit] detail ticket=' '[doge-aot-audit] page-detail ticket='; do
+          # The tested regular fallback plus guarded opt-in must reach the IPA.
+          LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$APP/arm64ec-windows/xtajit64.dll" || {
+            echo "::error::packaged regular FEX missing guarded CALL/RET candidate"
+            exit 1
+          }
+          if LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$APP/arm64ec-windows/xtajit64.dll"; then
+            echo "::error::regular FEX unexpectedly contains unrelated PAUSE override"
+            exit 1
+          fi
+          # The opt-in CALL/RET candidate, strict AOT audit and owned seed proof must actually reach the IPA.
+          for marker in 'callret-elide-2612-v1 madeira-doge' '[doge-aot-audit] detail ticket=' '[doge-aot-audit] page-detail ticket=' '[doge-aot-reconcile] format=D035' '[doge-aot-seed] prepared rva=' '[doge-aot-seed] persistent cache hit'; do
             LC_ALL=C grep -aFq "$marker" "$APP/arm64ec-windows/xtajit64-fex2612.dll" || {
               echo "::error::packaged FEX-2612 missing required marker: $marker"
               exit 1
             }
           done
-          echo "::notice::packaged FEX-2612 CALL/RET and AOT diagnostics markers verified"
+          echo "::notice::packaged regular FEX CALL/RET and FEX-2612 AOT owned seed markers verified"
           ENT="$RUNNER_TEMP/sideload.entitlements"
           /usr/libexec/PlistBuddy -c "Add :com.apple.developer.kernel.increased-memory-limit bool true" \
                                   -c "Add :get-task-allow bool true" "$ENT" > /dev/null

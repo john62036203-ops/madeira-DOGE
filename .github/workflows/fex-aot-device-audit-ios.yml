@@ -10,6 +10,9 @@ on:
       - 'tools/fex-aot-reconcile.h'
       - 'tools/patch-fex-aot-reconcile.py'
       - 'tools/test-fex-aot-reconcile.cpp'
+      - 'tools/fex-aot-owned-seed.h'
+      - 'tools/patch-fex-aot-owned-seed.py'
+      - 'tools/test-fex-aot-owned-seed.cpp'
       - 'tools/build-xtajit64-fex2612.sh'
   workflow_dispatch:
 permissions:
@@ -36,6 +39,8 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/audit-san"
           c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined tools/test-fex-aot-reconcile.cpp -o "$RUNNER_TEMP/reconcile-san"
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/reconcile-san"
+          c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined tools/test-fex-aot-owned-seed.cpp -o "$RUNNER_TEMP/owned-seed-san"
+          ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/owned-seed-san"
       - name: Prepare pinned cross compiler
         shell: bash
         run: |
@@ -74,6 +79,10 @@ jobs:
           grep -aFq '[doge-aot-reconcile] format=D035 literal-extension=1 decoder-pages=1' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -F 'DOGE AOT reconciliation applied' logs/ios-runtime.txt
           grep -F 'PASS: patchable literal extension, exact decoder pages' logs/ios-runtime.txt
+          grep -aFq '[doge-aot-seed] prepared rva=' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          grep -aFq '[doge-aot-seed] persistent cache hit' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          grep -F 'DOGE AOT owned seed applied' logs/ios-runtime.txt
+          grep -F 'PASS: owned AOT seed SHA256 and immutable range validation' logs/ios-runtime.txt
           # This job does not package or publish an IPA.
           grep -aFq '[fex-lazy-index]' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -F '148 torn prefixes PASS' logs/ios-runtime.txt

@@ -275,16 +275,11 @@ for x in callret-elide ec-callret-pop alias-granules; do
         for f in $XLATE_FILES; do cp "$B.xlate1.$(echo "$f" | tr / _)" "$R/FEX/$f"; done
     fi
 done
-# A build error from these opt-ins must not cost the module every other fix: the final build
-# retries without them.
+# Keep the verified regular-FEX fallback used by #969 (where broader opt-ins
+# failed to link). Isolate only the default-off CALLRET elision so selecting
+# the regular backend does not start the previously inactive PAUSE override.
 build() {
-    # madeira-doge: first without the 2026-11-22 translation-cost opt-ins only, keeping the older ones.
-    if [ "$XLATE_APPLIED" = 1 ] && ! cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.build.log" 2>&1; then
-        echo "::warning::xtajit64.dll did not build with callret-elide / ec-callret-pop / alias-granules; rebuilding without them :: $(grep -m 4 'error' "$B.build.log" | tr '\n' ' ' | cut -c1-900)"
-        xlate_restore
-    fi
-    if ! cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.build.log" 2>&1; then
-        echo "::warning::xtajit64.dll did not build with the madeira-doge FEX opt-ins (split lock, PAUSE, RDTSC self-sync, BCD 0.1.653 fixes, lean call return); rebuilding without them :: $(grep -m 4 'error' "$B.build.log" | tr '\n' ' ' | cut -c1-900)"
+    xlate_restore
         git -C "$R/FEX" checkout -- FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
         # madeira-doge: without callret-lean too (JIT.cpp / JITClass.h as they were before it, every earlier patch kept)
         [ -f "$B.JIT.cpp.pre-lean" ] && cp "$B.JIT.cpp.pre-lean" "$R/FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp"
@@ -293,10 +288,32 @@ build() {
         [ -f "$B.InvalidationTracker.h.pre-readfast" ] && cp "$B.InvalidationTracker.h.pre-readfast" "$R/FEX/Source/Windows/Common/InvalidationTracker.h"   # madeira-doge: without the ReadFile fast path too (its Module.cpp half went with the line above)
         [ -f "$B.InvalidationTracker.cpp.pre-recheck" ] && cp "$B.InvalidationTracker.cpp.pre-recheck" "$R/FEX/Source/Windows/Common/InvalidationTracker.cpp"   # madeira-doge: without the exec recheck opt-in too
         [ -f "$B.CPUFeatures.cpp.pre-apple" ] && cp "$B.CPUFeatures.cpp.pre-apple" "$R/FEX/$CPUF"   # madeira-doge: without the Apple host-feature opt-in too
-        cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.build.log" 2>&1 \
-            || { grep -m 20 "error" "$B.build.log"; exit 1; }
+
+    cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.regular-baseline.log" 2>&1 || {
+        tail -80 "$B.regular-baseline.log"; exit 1;
+    }
+    cp "$B/Bin/libarm64ecfex.dll" "$B.regular-baseline.dll"
+    sha256sum "$B.regular-baseline.dll" || shasum -a 256 "$B.regular-baseline.dll"
+    if LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$B.regular-baseline.dll" ||
+       LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$B.regular-baseline.dll"; then
+        echo "::error::baseline does not match stable fallback contract"; exit 1
     fi
+    echo "Regular FEX fallback contract built (no old PAUSE/ELIDE markers)"
+    python3 "$R/tools/test-fex2607-callret-emitter.py" "$R/FEX"
+    python3 "$R/tools/test-fex2607-callret-av-guard.py"
+    python3 "$R/tools/patch-fex-ios-callret-elide.py" "$R/FEX"
+    python3 "$R/tools/patch-fex2607-callret-av-guard.py" "$R/FEX"
+    cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.regular-elide.log" 2>&1 || {
+        tail -120 "$B.regular-elide.log"; exit 1;
+    }
+    if ! LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$B/Bin/libarm64ecfex.dll" ||
+       LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$B/Bin/libarm64ecfex.dll"; then
+        echo "::error::candidate missing elision or enabled unrelated PAUSE overlay"; exit 1
+    fi
+    sha256sum "$B/Bin/libarm64ecfex.dll" || shasum -a 256 "$B/Bin/libarm64ecfex.dll"
+    echo "Regular FEX CALLRET-only module cross-build PASS"
 }
+
 build
 git -C FEX checkout -- "$CPUF" FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h Source/Windows/ARM64EC/Module.cpp Source/Windows/ARM64EC/Module.S Source/Windows/Common/InvalidationTracker.h Source/Windows/Common/InvalidationTracker.cpp FEXCore/Source/Interface/IR/PassManager.cpp Source/Windows/Common/Priv.h FEXCore/Source/Interface/Core/CPUID.cpp Source/Windows/ARM64EC/IosJitAlias.cpp FEXCore/Source/Interface/Core/Frontend.cpp FEXCore/Source/Interface/Core/CPUID.h FEXCore/include/FEXCore/Core/CoreState.h FEXCore/Source/Interface/Core/JIT/BranchOps.cpp Source/Windows/ARM64EC/libarm64ecfex.def FEXCore/Source/Interface/Core/CPUBackend.cpp FEXCore/Source/Interface/Core/Core.cpp FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/JIT/JITClass.h
 git -C FEX/External/rpmalloc checkout -- rpmalloc/rpmalloc.c
