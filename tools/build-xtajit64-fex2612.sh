@@ -122,6 +122,10 @@ python3 "$R/tools/patch-fex2612-ios-callret-elide.py" "$S" # idempotency gate
 python3 "$R/tools/patch-fex-ios-lazy-index.py" "$S"
 python3 "$R/tools/patch-fex-ios-diskcache.py" "$S"
 python3 "$R/tools/patch-fex-aot-device-audit.py" "$S"
+python3 "$R/tools/patch-fex-aot-reconcile.py" "$S"
+python3 "$R/tools/patch-fex-aot-reconcile.py" "$S" # idempotency gate
+c++ -std=c++20 -Wall -Wextra -Werror -O2 "$R/tools/test-fex-aot-reconcile.cpp" -o "$B.reconcile-test"
+"$B.reconcile-test"
 ASAN_OPTIONS=detect_leaks=0 CXX=c++ python3 "$R/tools/test-fex-lazy-index.py" "$S"
 python3 "$R/tests/host/check-fex-diskcache.py" --fex-source "$S"
 

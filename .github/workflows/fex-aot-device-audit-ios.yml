@@ -7,6 +7,9 @@ on:
       - 'tools/fex-aot-device-audit.h'
       - 'tools/patch-fex-aot-device-audit.py'
       - 'tools/test-fex-aot-device-audit.cpp'
+      - 'tools/fex-aot-reconcile.h'
+      - 'tools/patch-fex-aot-reconcile.py'
+      - 'tools/test-fex-aot-reconcile.cpp'
       - 'tools/build-xtajit64-fex2612.sh'
   workflow_dispatch:
 permissions:
@@ -31,6 +34,8 @@ jobs:
           "$RUNNER_TEMP/audit-test"
           c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined tools/test-fex-aot-device-audit.cpp -o "$RUNNER_TEMP/audit-san"
           ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/audit-san"
+          c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined tools/test-fex-aot-reconcile.cpp -o "$RUNNER_TEMP/reconcile-san"
+          ASAN_OPTIONS=detect_leaks=0 "$RUNNER_TEMP/reconcile-san"
       - name: Prepare pinned cross compiler
         shell: bash
         run: |
@@ -66,6 +71,9 @@ jobs:
           grep -aFq '[doge-aot-audit] detail ticket=' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -aFq '[doge-aot-audit] page-detail ticket=' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -F 'AOT device audit applied' logs/ios-runtime.txt
+          grep -aFq '[doge-aot-reconcile] format=D035 literal-extension=1 decoder-pages=1' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
+          grep -F 'DOGE AOT reconciliation applied' logs/ios-runtime.txt
+          grep -F 'PASS: patchable literal extension, exact decoder pages' logs/ios-runtime.txt
           # This job does not package or publish an IPA.
           grep -aFq '[fex-lazy-index]' app/Madeira/arm64ec-windows/xtajit64-fex2612.dll
           grep -F '148 torn prefixes PASS' logs/ios-runtime.txt
