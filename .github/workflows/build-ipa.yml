@@ -109,6 +109,8 @@ jobs:
           python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
           python3 tools/patch-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
           ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-ring.py madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-depth-lossless.py madeira-d3d12/src/pe/madeira_d3d12.c
+          python3 tools/patch-depth-lossless.py madeira-d3d12/src/pe/madeira_d3d12.c
 
       - name: Check generated settings catalog
         shell: bash
