@@ -1,0 +1,30 @@
+name: DOGE native ARM64 memmove research
+on:
+  push:
+    branches: ['research/ucrt-memmove-arm64']
+    paths: ['tools/probes/ucrt-move/**', '.github/workflows/ucrt-memmove-research.yml']
+permissions:
+  contents: read
+jobs:
+  native-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native architecture
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+      - name: Correctness and guard pages (ASan/UBSan)
+        working-directory: tools/probes/ucrt-move
+        run: |
+          gcc -D_GNU_SOURCE -O2 -fno-builtin -fno-strict-aliasing -fsanitize=address,undefined candidate.c baseline.c harness.c -o copy-test-asan
+          ./copy-test-asan
+      - name: Native AArch64 copy microbenchmark
+        working-directory: tools/probes/ucrt-move
+        run: |
+          gcc -D_GNU_SOURCE -O3 -fno-builtin -fno-strict-aliasing candidate.c baseline.c harness.c -o copy-test
+          ./copy-test
+          objdump -d --disassemble=doge_memmove copy-test | tee candidate.asm
+          if grep -E '\bbl\b.*<(memmove|memcpy|doge_memmove)>' candidate.asm; then
+            echo 'unexpected recursive / external copy call'; exit 1
+          fi
