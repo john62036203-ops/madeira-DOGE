@@ -18,13 +18,23 @@
       "localizedDescription": "Madeira-DOGE Windows 遊戲相容層；本來源只列出已發布的正式建置。",
       "iconURL": "https://raw.githubusercontent.com/camhoc/Madeira/main/app/Madeira/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
       "tintColor": "#7B68EE",
-      "version": "0.1.978",
-      "versionDate": "2027-01-02T18:06:00Z",
-      "versionDescription": "正式發布 #978：CI 建置驗證通過，實機效能待確認。",
-      "size": 174174535,
-      "downloadURL": "https://github.com/john62036203-ops/madeira-DOGE/releases/download/build-978/com.willfaust.mythicemu.ipa",
+      "version": "0.1.979",
+      "versionDate": "2027-01-02T19:44:37Z",
+      "versionDescription": "正式發布 #979：CI 建置驗證通過，實機效能待確認。",
+      "size": 174174761,
+      "downloadURL": "https://github.com/john62036203-ops/madeira-DOGE/releases/download/build-979/com.willfaust.mythicemu.ipa",
       "minOSVersion": "26.0",
       "versions": [
+        {
+          "version": "0.1.979",
+          "buildVersion": "979",
+          "date": "2027-01-02T19:44:37Z",
+          "size": 174174761,
+          "sha256": "d8d745e702125710c3ad663f22722f38a7d9039074ffc7348bb7e675b883677c",
+          "localizedDescription": "正式發布 #979：CI 建置驗證通過，實機效能待確認。",
+          "minOSVersion": "26.0",
+          "downloadURL": "https://github.com/john62036203-ops/madeira-DOGE/releases/download/build-979/com.willfaust.mythicemu.ipa"
+        },
         {
           "version": "0.1.978",
           "buildVersion": "978",
