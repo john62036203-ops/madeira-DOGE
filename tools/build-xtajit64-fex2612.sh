@@ -126,6 +126,10 @@ python3 "$R/tools/patch-fex-aot-reconcile.py" "$S"
 python3 "$R/tools/patch-fex-aot-reconcile.py" "$S" # idempotency gate
 python3 "$R/tools/patch-fex-aot-owned-seed.py" "$S"
 python3 "$R/tools/patch-fex-aot-owned-seed.py" "$S" # idempotency gate
+python3 "$R/tools/patch-fex-aot-profile.py" "$S"
+python3 "$R/tools/patch-fex-aot-profile.py" "$S" # idempotency gate
+c++ -std=c++20 -Wall -Wextra -Werror -O2 "$R/tools/test-fex-aot-profile.cpp" -o "$B.profile-test"
+"$B.profile-test"
 c++ -std=c++20 -Wall -Wextra -Werror -O2 "$R/tools/test-fex-aot-owned-seed.cpp" -o "$B.owned-seed-test"
 "$B.owned-seed-test"
 c++ -std=c++20 -Wall -Wextra -Werror -O2 "$R/tools/test-fex-aot-reconcile.cpp" -o "$B.reconcile-test"
