@@ -2629,6 +2629,15 @@ struct LibraryView: View {
     @ObservedObject private var controller = LibraryController.shared
     @ObservedObject private var input = InputSettings.shared
     @State private var tab = 0
+    @AppStorage("madeiraLibraryHome") private var modernHome = true
+    @AppStorage("dogeLibraryPins") private var pinnedGames = ""
+    @State private var storeSearch = ""
+    @ObservedObject private var epicLibrary = EpicLibrary.shared
+    @State private var downloadSelection: DogeDownloadSelection?
+    private static let modernAllowed = MadeiraConfig.flag("MADEIRA_LIBRARY_HOME")
+    private var modern: Bool { modernHome && Self.modernAllowed }
+    @State private var showSpecials = false
+    private var tabOrder: [Int] { modern ? [0, 3, 4, 1, 5] : [0, 1, 2] }
     // The interface the next start uses (FrontendChoice).
     @State private var importing = false
     @State private var importResult: String?
@@ -2679,21 +2688,40 @@ struct LibraryView: View {
         TabView(selection: Binding(get: { tab }, set: { switchTab(to: $0) })) {
             library
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-                .tabItem { Image(systemName: "square.grid.2x2.fill").accessibilityLabel("Library") }
+                .tabItem { Label("Library", systemImage: "square.grid.2x2.fill") }
                 .tag(0)
+            if modern {
+                storesPage
+                    .tabItem { Label("Stores", systemImage: "bag") }
+                    .tag(3)
+                downloadsPage
+                    .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                    .badge(downloadCount)
+                    .tag(4)
+            }
             settings
-                .tabItem { Image(systemName: "gearshape.fill").accessibilityLabel("Settings") }
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                 .tag(1)
-            // madeira-doge: Steam's current specials.
-            SteamDealsView(search: dealsSearch)
-                .tabItem { Image(systemName: "tag.fill").accessibilityLabel("Steam specials") }
-                .tag(2)
+            if !modern {
+                SteamDealsView(search: dealsSearch)
+                    .tabItem { Label("Specials", systemImage: "tag.fill") }
+                    .tag(2)
+            }
+            if modern {
+                searchPage
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                    .tag(5)
+            }
         }
         // The system search field (Liquid Glass on iOS 26) in the title's place, left
         // of the library's buttons, on both tabs; each tab keeps its own text.
-        .background(LibraryNavSearch(text: tab == 0 ? $search : (tab == 1 ? $settingsSearch : $dealsSearch),
-                                     placeholder: tab == 0 ? "Search your library" : (tab == 1 ? "Search settings" : "Search specials"))
-            .frame(width: 0, height: 0))
+        .background {
+            if tab != 4 {
+                LibraryNavSearch(text: tab == 0 || tab == 5 ? $search : tab == 1 ? $settingsSearch : tab == 3 ? $storeSearch : $dealsSearch,
+                                 placeholder: tab == 0 || tab == 5 ? "Search your library" : tab == 1 ? "Search settings" : tab == 3 ? "Search stores" : "Search specials")
+                    .frame(width: 0, height: 0)
+            }
+        }
         // Each tab is hosted by the tab bar controller, so a toolbar set inside a tab
         // would not reach the navigation bar: the library's lives here.
         // The title is a large leading toolbar item, level with the library's
@@ -2703,7 +2731,7 @@ struct LibraryView: View {
         .navigationTitle("")
         .toolbar {
             LibraryLargeTitle()
-            if tab == 0 { libraryToolbar } else if tab == 1 { settingsToolbar }
+            if tab == 0 || tab == 5 { libraryToolbar } else if tab == 1 { settingsToolbar }
         }
         // On the tab view, not inside one tab's page: an alert attached to the Library
         // page cannot present while Settings is showing, so an error raised there (its
@@ -2745,7 +2773,62 @@ struct LibraryView: View {
         .onAppear { GlassSkin.shared.start() }
         .onDisappear { GlassSkin.shared.stop() }
         .onReceive(controller.commands) { command in
-            if selected == nil, !browser, !onboarding.presented, command == "tab" { switchTab(to: (tab + 1) % 3) }
+            if selected == nil, !browser, !onboarding.presented, command == "tab" {
+                let order = tabOrder
+                switchTab(to: order[((order.firstIndex(of: tab) ?? 0) + 1) % order.count])
+            }
+        }
+        .sheet(isPresented: $browser) {
+            NavigationStack { ExecutableBrowser(folder: LibraryModel.drive) { entry in
+                model.save(entry); browser = false; selected = entry
+            } }
+        }
+        .sheet(item: $selected) { entry in
+            // The details page stays up until the session's starting screen takes
+            // over (or an error needs the library's alert), instead of showing the
+            // library for the moment a start spends preparing.
+            LibraryDetail(entry: entry, play: { profile in
+                play(profile)
+                // Not while Play is still enabling JIT: the session's start, an error, or
+                // JIT setup closes the page then.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                    if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
+                }
+            })
+        }
+        .onChange(of: model.current) { _, current in if current != nil { selected = nil } }
+        .onChange(of: model.error) { _, error in if error != nil { selected = nil } }
+        .onChange(of: model.restartNotice) { _, notice in if notice != nil { selected = nil } }
+        .onChange(of: model.jitNotice) { _, notice in if notice != nil { selected = nil } }
+        .onChange(of: model.cloudNotice) { _, notice in if notice != nil { selected = nil } }
+        .onChange(of: jit.showSetup) { _, show in if show { selected = nil } }
+        .onChange(of: model.showDetail) { _, id in
+            guard let id else { return }
+            model.showDetail = nil
+            selected = model.entries.first { $0.id == id }
+        }
+        .onChange(of: modernHome) { _, _ in
+            if !tabOrder.contains(tab) { switchTab(to: 0) }
+        }
+        .sheet(isPresented: $showSpecials) {
+            NavigationStack {
+                SteamDealsView(search: dealsSearch)
+                    .navigationTitle("Steam specials")
+                    .searchable(text: $dealsSearch)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSpecials = false } } }
+            }
+        }
+        .sheet(item: $downloadSelection) { selection in
+            switch selection {
+            case .steam(let id):
+                SteamGameSheet(appID: id) { entry in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { selected = entry }
+                }
+            case .epic(let id):
+                EpicGameSheet(appName: id) { entry in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { selected = entry }
+                }
+            }
         }
     }
     @ToolbarContentBuilder private var libraryToolbar: some ToolbarContent {
@@ -2798,7 +2881,15 @@ struct LibraryView: View {
             // The status sits on the page, not in a card; JIT is enabled from the
             // toolbar's Enable JIT button.
             if settingsShow("ready to play", "JIT", "Memory+", "StikDebug", "status") {
-                Section { LibraryStatus().listRowBackground(Color.clear) }
+                Section {
+                    LibraryStatus().listRowBackground(Color.clear)
+                    if modern {
+                        HStack(spacing: 12) {
+                            DogeLibraryMetric(title: "Games ready", value: "\(modernEntries.count)", icon: "gamecontroller")
+                            DogeLibraryMetric(title: "Downloads", value: "\(downloadCount)", icon: "arrow.down.circle")
+                        }
+                    }
+                }
             }
             if settingsShow("JIT", "StikDebug", "built-in", "pairing", "LocalDevVPN") {
                 JITSettingsSection()
@@ -2846,11 +2937,14 @@ struct LibraryView: View {
             if settingsShow("external", "drive", "USB", "SSD", "storage") { ExternalDrivesSection() }
             // madeira-doge: what the runtime keeps on the phone, with the hidden items in Madeira's folder
             if settingsShow("storage", "space", "hidden", "trash", "deleted", "logs", "shader cache", "capture") { StorageSection() }
-            if settingsShow("appearance", "liquid metal", "metal", "glass") {
+            if settingsShow("appearance", "liquid metal", "metal", "glass", "library", "new look") {
                 Section {
+                    if Self.modernAllowed {
+                        Toggle("New Library look", isOn: $modernHome)
+                    }
                     Toggle("Liquid metal", isOn: $liquidMetal.on)
                 } header: { Text("Appearance") } footer: {
-                    Text("Flowing chrome on the bars and the Desktop button. Off, they use the system's Liquid Glass.")
+                    Text("Turn off New Library look to return to the classic DOGE library. Game settings and saves stay unchanged.")
                 }
             }
             if settingsShow("interface", "developer") {
@@ -2913,6 +3007,9 @@ struct LibraryView: View {
         ScrollViewReader { reader in
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if modern && search.isEmpty {
+                    modernLanding
+                }
                 HStack {
                     Button { selected = model.entries.first(where: { $0.desktop == true }) ?? .desktopEntry } label: {
                         if liquidMetal.on {
@@ -3010,35 +3107,6 @@ struct LibraryView: View {
                 withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeOut(duration: 0.18)) { focused = ids[(index + delta + ids.count) % ids.count] }
             }
         }
-        .sheet(isPresented: $browser) {
-            NavigationStack { ExecutableBrowser(folder: LibraryModel.drive) { entry in
-                model.save(entry); browser = false; selected = entry
-            } }
-        }
-        .sheet(item: $selected) { entry in
-            // The details page stays up until the session's starting screen takes
-            // over (or an error needs the library's alert), instead of showing the
-            // library for the moment a start spends preparing.
-            LibraryDetail(entry: entry, play: { profile in
-                play(profile)
-                // Not while Play is still enabling JIT: the session's start, an error, or
-                // JIT setup closes the page then.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-                    if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
-                }
-            })
-        }
-        .onChange(of: model.current) { _, current in if current != nil { selected = nil } }
-        .onChange(of: model.error) { _, error in if error != nil { selected = nil } }
-        .onChange(of: model.restartNotice) { _, notice in if notice != nil { selected = nil } }
-        .onChange(of: model.jitNotice) { _, notice in if notice != nil { selected = nil } }
-        .onChange(of: model.cloudNotice) { _, notice in if notice != nil { selected = nil } }
-        .onChange(of: jit.showSetup) { _, show in if show { selected = nil } }
-        .onChange(of: model.showDetail) { _, id in
-            guard let id else { return }
-            model.showDetail = nil
-            selected = model.entries.first { $0.id == id }
-        }
         .onChange(of: scenePhase) { _, phase in if phase == .active { model.refreshFlag() } }
         .onAppear {
             if focused == nil { focused = LibraryEntry.desktopID }
@@ -3048,6 +3116,154 @@ struct LibraryView: View {
             if let id { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { reader.scrollTo(id, anchor: .center) } }
         }
         }
+        }
+    }
+    // Adapted from upstream Madeira's Dec 25 LibraryHome / NewLook layout.
+    // This is presentation only: existing entry IDs, launch closures, store models,
+    // profile editor, updater and the old library remain the source of truth.
+    private var modernEntries: [LibraryEntry] {
+        let readySteam = Set(steamGames.games.filter { $0.installed && steamLibrary.downloads[$0.id] == nil }.map(\.id))
+        return model.entries.filter { entry in
+            guard entry.desktop != true else { return false }
+            if let id = entry.steamAppID { return readySteam.contains(id) }
+            if let id = entry.epicAppName { return epicLibrary.installed[id] != nil && epicLibrary.downloads[id] == nil }
+            return true
+        }
+    }
+    private var recentEntries: [LibraryEntry] {
+        modernEntries.filter { $0.lastPlayed != nil }.sorted {
+            ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast)
+        }
+    }
+    private var pinnedIDs: Set<String> { Set(pinnedGames.split(separator: ",").map(String.init)) }
+    private func pinButton(_ entry: LibraryEntry) -> some View {
+        let key = entry.id.uuidString
+        let on = pinnedIDs.contains(key)
+        return Button {
+            var ids = pinnedIDs
+            if on { ids.remove(key) } else { ids.insert(key) }
+            pinnedGames = ids.sorted().joined(separator: ",")
+        } label: { Label(on ? "Unpin game" : "Pin game", systemImage: on ? "pin.slash" : "pin") }
+    }
+    private var modernLanding: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("Library").font(.largeTitle.bold())
+                Spacer()
+                LibraryStatus()
+            }
+            if let hero = recentEntries.first ?? modernEntries.last {
+                DogeLibraryHero(entry: hero, open: { selected = hero }, play: { play(hero) })
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button { browser = true } label: { Label("Add game", systemImage: "plus") }
+                    Button { switchTab(to: 3) } label: { Label("Stores", systemImage: "bag") }
+                    Button { switchTab(to: 4) } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+                    Button { switchTab(to: 5) } label: { Label("Search", systemImage: "magnifyingglass") }
+                }.buttonStyle(.bordered)
+            }
+            if !recentEntries.isEmpty { modernRow("Jump back in", items: Array(recentEntries.prefix(12))) }
+            let pins = modernEntries.filter { pinnedIDs.contains($0.id.uuidString) }
+            if !pins.isEmpty { modernRow("Pinned games", items: pins) }
+            if !modernEntries.isEmpty { modernRow("Recently added", items: Array(modernEntries.reversed().prefix(12))) }
+        }
+    }
+    private func modernRow(_ title: String, items: [LibraryEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.title2.bold())
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(items) { entry in
+                        Button { selected = entry } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                LibraryArtwork(entry: entry)
+                                    .frame(width: 110, height: 160)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                Text(entry.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                            }.frame(width: 110, alignment: .leading)
+                        }.buttonStyle(.plain)
+                            .contextMenu {
+                                Button { play(entry) } label: { Label("Play", systemImage: "play.fill") }
+                                pinButton(entry)
+                            }
+                    }
+                }.padding(.vertical, 2)
+            }
+        }
+    }
+    private var storesPage: some View {
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("Stores").font(.largeTitle.bold())
+                    if MadeiraDock.enabled {
+                        SteamGamesSection(search: storeSearch, layout: layout, sort: sort, width: viewport.size.width,
+                                          part: .all, open: { selected = $0 })
+                    }
+                    if EpicLibrary.enabled {
+                        EpicGamesSection(search: storeSearch, layout: layout, width: viewport.size.width, open: { selected = $0 })
+                    }
+                    Button { dealsSearch = storeSearch; showSpecials = true } label: { Label("Steam specials", systemImage: "tag") }
+                }.padding(16).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+            }.refreshable { await SteamGamesSection.refresh() }
+        }
+    }
+    private var downloadCount: Int { steamLibrary.downloads.count + (EpicLibrary.enabled ? epicLibrary.downloads.count : 0) }
+    private var downloadsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Downloads").font(.largeTitle.bold())
+                if downloadCount == 0 {
+                    ContentUnavailableView("No downloads", systemImage: "arrow.down.circle",
+                                           description: Text("Your Steam and Epic Games downloads appear here."))
+                    Button { switchTab(to: 3) } label: { Label("Browse stores", systemImage: "bag") }
+                        .buttonStyle(.borderedProminent)
+                }
+                ForEach(steamLibrary.downloads.keys.sorted(), id: \.self) { id in
+                    if let download = steamLibrary.downloads[id] {
+                        let name = steamLibrary.owned.first { $0.id == id }?.name ?? steamGames.games.first { $0.id == id }?.name ?? "Steam \(id)"
+                        Button { downloadSelection = .steam(id) } label: {
+                            DogeDownloadCard(name: name, store: "Steam") { SteamDownloadStatus(download: download) }
+                        }.buttonStyle(.plain)
+                    }
+                }
+                if EpicLibrary.enabled {
+                    ForEach(epicLibrary.downloads.keys.sorted(), id: \.self) { id in
+                        if let download = epicLibrary.downloads[id] {
+                            let name = epicLibrary.owned.first { $0.appName == id }?.title ?? epicLibrary.installed[id]?.title ?? id
+                            Button { downloadSelection = .epic(id) } label: {
+                                DogeDownloadCard(name: name, store: "Epic Games") { EpicDownloadStatus(download: download) }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }.padding(16).frame(maxWidth: 900).frame(maxWidth: .infinity)
+        }
+    }
+    private var searchPage: some View {
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("Search").font(.largeTitle.bold())
+                    TextField("Games or store titles", text: $search)
+                        .textFieldStyle(.roundedBorder)
+                    if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("Find installed games or games in your stores.").foregroundStyle(.secondary)
+                    } else {
+                        LibraryGroupedGames(grouping: "none", search: search, layout: layout, sort: sort,
+                                            width: viewport.size.width, open: { selected = $0 }) { entry, list, dense in
+                            libraryItem(entry, list: list, dense: dense)
+                        }
+                        if EpicLibrary.enabled {
+                            EpicGamesSection(search: search, layout: layout, width: viewport.size.width, open: { selected = $0 })
+                        }
+                    }
+                    Button { settingsSearch = search; switchTab(to: 1) } label: { Label("Search settings", systemImage: "gearshape") }
+                    Button { dealsSearch = search; showSpecials = true } label: { Label("Search Steam specials", systemImage: "tag") }
+                }.padding(16).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
     private func cells(_ items: [LibraryEntry], width viewportWidth: CGFloat) -> some View {
@@ -3092,6 +3308,7 @@ struct LibraryView: View {
             .contextMenu {
                 Button { play(entry) } label: { Label("Play", systemImage: "play.fill") }
                 Button { selected = entry } label: { Label("Game settings", systemImage: "slider.horizontal.3") }
+                if modern { pinButton(entry) }
             }
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(focused == entry.id && controller.connected ? Color.accentColor : .clear, lineWidth: 2))
             .id(entry.id)
@@ -5800,5 +6017,69 @@ private struct SmartPunctuationOff: UIViewRepresentable {
 extension View {
     func smartPunctuationOff() -> some View {
         background(SmartPunctuationOff().frame(width: 0, height: 0))
+    }
+}
+
+ // MARK: - DOGE Library home presentation
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Design adapted from upstream Madeira (LibraryHome.swift, copyright 2026 LiamTheAppDev).
+private enum DogeDownloadSelection: Identifiable {
+    case steam(Int), epic(String)
+    var id: String {
+        switch self {
+        case .steam(let id): return "steam:\(id)"
+        case .epic(let id): return "epic:\(id)"
+        }
+    }
+}
+private struct DogeLibraryHero: View {
+    let entry: LibraryEntry
+    let open: () -> Void
+    let play: () -> Void
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            LibraryArtwork(entry: entry, backdrop: true)
+            LinearGradient(colors: [.clear, .black.opacity(0.5), .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(entry.lastPlayed == nil ? "Your library" : "Last played").font(.caption.weight(.semibold))
+                Text(entry.title).font(.title.bold()).lineLimit(2)
+                HStack(spacing: 12) {
+                    Button(action: play) { Label("Play", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
+                    Button(action: open) { Label("Game page", systemImage: "slider.horizontal.3") }.buttonStyle(.bordered)
+                }
+            }.padding(18).foregroundStyle(.white)
+        }.frame(height: 250).clipShape(RoundedRectangle(cornerRadius: 20))
+            .accessibilityElement(children: .contain)
+    }
+}
+private struct DogeLibraryMetric: View {
+    let title: String
+    let value: String
+    let icon: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon).foregroundStyle(.tint)
+            Text(value).font(.title2.bold())
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+private struct DogeDownloadCard<Status: View>: View {
+    let name: String
+    let store: String
+    @ViewBuilder let status: () -> Status
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(.headline).foregroundStyle(.primary)
+                    Text(store).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }
+            status()
+        }.padding(14).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 }
