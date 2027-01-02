@@ -1800,6 +1800,9 @@ jobs:
       # madeira-bcd: a failed build FAILS the run. It used to keep the tracked
       # DLL -- upstream's old binary without any of this fork's D3D12 fixes --
       # and the run still went green, so a broken build could reach the phone.
+      - name: Check Madeira 0.3.35 compatibility backport
+        run: python3 tests/host/check-doge-upstream-0335.py
+
       - name: Build madeira_d3d12.dll from source
         env:
           MAD_PACK_ID: ipa ${{ github.run_number }}
@@ -2372,6 +2375,16 @@ jobs:
             exit 1
           }
           echo "::notice::packaged UCRT copy diagnostic marker verified"
+          # Both scoped 0.3.35 backport markers must survive the archive.
+          for d in d3d12.dll madeira_d3d12.dll; do
+            for marker in 'MADEIRA_D3D12_ROOT_BUF_LEN' '[metal-tex-guard] texture above Direct3D 12 limits'; do
+              LC_ALL=C grep -aFq "$marker" "$APP/arm64ec-windows/$d" || {
+                echo "::error::packaged $d missing 0.3.35 compatibility marker: $marker"
+                exit 1
+              }
+            done
+          done
+          echo "::notice::packaged 0.3.35 compatibility markers verified"
           ENT="$RUNNER_TEMP/sideload.entitlements"
           /usr/libexec/PlistBuddy -c "Add :com.apple.developer.kernel.increased-memory-limit bool true" \
                                   -c "Add :get-task-allow bool true" "$ENT" > /dev/null
