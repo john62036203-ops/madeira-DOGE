@@ -7131,6 +7131,34 @@ static UINT mad_air_param_type(UINT air_type) {
     }
 }
 
+/* DOGE backport of Madeira 0.3.35 d3d12-dxbc-draw (root buffer length).
+ * The pinned DXMT compiler still uses slots 29/30; do not renumber those
+ * slots. Initially opt-in for compatibility testing on the older DOGE ABI. */
+static int mad_root_buf_len_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        char e[8];
+        DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_ROOT_BUF_LEN", e, sizeof e);
+        v = n == 1 && e[0] == '1';
+        __atomic_store_n(&on, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+static int mad_root_buffer_desc(struct mad_device *d, UINT64 address, UINT flags,
+                                struct mad_descriptor *desc) {
+    UINT64 in = 0, left;
+    struct mad_resource *r;
+    if (!(flags & MADEIRA_IR_AIR_F_BUFFER) || !address) return 0;
+    r = mad_resolve_address(d, address, &in);
+    if (!r || !r->buffer || r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+        in >= r->size) return 0;
+    left = r->size - in;
+    desc->gpu_va = address;
+    desc->metadata = left > 0xfffffffcull ? 0xfffffffcull : left;
+    return 1;
+}
+
 /* Resolve one declaration range against the root signature.
  *
  * Exactly one of *desc (a descriptor read out of the bound heap) or *direct_va
@@ -7218,10 +7246,15 @@ static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, con
         if (pp->type == want_param) {
             if (pp->shader_register != rg->lower_bound || pp->register_space != rg->space) continue;
             if (!root[i]) { *why = "root descriptor never set"; return 0; }
-            /* A root SRV/UAV carries an address and no length, and the backend
-             * needs a byte length for buffer bindings. Refuse rather than
-             * invent a bound. */
-            if (rg->type != MADEIRA_IR_AIR_CBV) { *why = "root SRV/UAV has no length for this binding"; return 0; }
+            /* A root SRV/UAV has no explicit length. A verified live buffer's
+             * remaining bytes provide the bound, as in upstream 0.3.35. */
+            if (rg->type != MADEIRA_IR_AIR_CBV) {
+                if (!mad_root_buf_len_on()) { *why = "root SRV/UAV has no length for this binding"; return 0; }
+                if (!mad_root_buffer_desc(e->q->device, root[i], rg->flags, desc)) {
+                    *why = "root SRV/UAV address is not in a live buffer"; return 0;
+                }
+                return 1;
+            }
             *direct_va = root[i];
             return 1;
         }
@@ -12663,6 +12696,30 @@ static void STDMETHODCALLTYPE device_GetCopyableFootprints(ID3D12Device *This,
     if (total_bytes) *total_bytes = offset - base_offset;
 }
 
+/* DOGE backport: reject out-of-range Direct3D 12 texture descriptors before
+ * footprint calculation, Metal queries, lazy heap allocation or NV12 splitting.
+ * The 0.3.35 fix protects Metal from dimensions that abort the host process.
+ * Keep valid inputs unchanged; env.MADEIRA_D3D12_TEX_LIMITS=0 restores old behavior. */
+static int mad_tex_above_limits(const D3D12_RESOURCE_DESC *desc) {
+    UINT64 side = desc->Width;
+    UINT64 most = desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 2048 : 16384;
+    UINT levels = 1;
+    static int off = -1;
+    int v = __atomic_load_n(&off, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        char e[8];
+        DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_TEX_LIMITS", e, sizeof e);
+        v = n == 1 && e[0] == '0';
+        __atomic_store_n(&off, v, __ATOMIC_RELEASE);
+    }
+    if (v || desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) return 0;
+    if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE1D && desc->Height > side) side = desc->Height;
+    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && desc->DepthOrArraySize > side) side = desc->DepthOrArraySize;
+    if (side > most || desc->DepthOrArraySize > 2048) return 1;
+    while (side > 1) { side >>= 1; levels++; }
+    return desc->MipLevels > levels;
+}
+
 static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllocationInfo(
         ID3D12Device *This, D3D12_RESOURCE_ALLOCATION_INFO *ret, UINT visible_mask, UINT n,
         const D3D12_RESOURCE_DESC *descs) {
@@ -12677,6 +12734,11 @@ static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllo
             MTLDevice_heapBufferSizeAndAlign(md->mtl_device, d->Width ? d->Width : 1, WMTResourceStorageModePrivate, &msz, &mal);   /* ml1145 */
         } else {
             struct WMTTextureInfo ti; enum WMTPixelFormat pf; int isd;
+            if (mad_tex_above_limits(d)) {
+                ret->SizeInBytes = ~0ull;
+                ret->Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+                return ret;
+            }
             UINT subs = (d->MipLevels ? d->MipLevels : 1) *
                         (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : (d->DepthOrArraySize ? d->DepthOrArraySize : 1));
             if (d->Format == DXGI_FORMAT_NV12) subs *= 2;   /* madeira-doge nv12: both planes */
@@ -15649,6 +15711,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
     struct mad_resource *r;
     HRESULT hr;
     if (desc->Dimension == D3D12_RESOURCE_DIMENSION_UNKNOWN) { mad_refuse_log(desc, heap_type, "dimension UNKNOWN"); return E_INVALIDARG; }
+    if (mad_tex_above_limits(desc)) { mad_refuse_log(desc, heap_type, "[metal-tex-guard] texture above Direct3D 12 limits"); return E_INVALIDARG; }
     if (desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->Format == DXGI_FORMAT_NV12 && mad_nv12_on())
         return mad_create_nv12(d, heap_type, desc, riid, out, ph, poff);
 
