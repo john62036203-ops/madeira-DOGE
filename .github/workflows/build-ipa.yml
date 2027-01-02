@@ -878,6 +878,12 @@ jobs:
       - name: Patch wine with avail-phys
         run: python3 tools/patch-wine-avail-phys.py wine/dlls/ntdll/unix/system.c
 
+      # FF7/UCRT probe: native decoder unit test before the iOS archive build.
+      - name: Check FF7 UCRT copy diagnostic decoder
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror tools/probes/ucrt-move/diag-test.c -o "$RUNNER_TEMP/doge-ucrt-diag-test"
+          "$RUNNER_TEMP/doge-ucrt-diag-test"
+
       - name: Build ntdll-unix
         # Keep going so one run reports every broken stage (and caches FEX and
         # LLVM). "Verify all linked archives exist" still fails the job before
@@ -2358,6 +2364,14 @@ jobs:
             }
           done
           echo "::notice::packaged isolated regular FEX CALL/RET and FEX-2612 AOT owned seed and profile markers verified"
+          # The default-off diagnostic must actually be linked into this IPA.
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          [ -n "$EXECUTABLE" ] && [ -s "$APP/$EXECUTABLE" ]
+          LC_ALL=C grep -aFq '[doge-ucrt-copy] sample port=' "$APP/$EXECUTABLE" || {
+            echo "::error::packaged app missing UCRT copy diagnostic marker"
+            exit 1
+          }
+          echo "::notice::packaged UCRT copy diagnostic marker verified"
           ENT="$RUNNER_TEMP/sideload.entitlements"
           /usr/libexec/PlistBuddy -c "Add :com.apple.developer.kernel.increased-memory-limit bool true" \
                                   -c "Add :get-task-allow bool true" "$ENT" > /dev/null
