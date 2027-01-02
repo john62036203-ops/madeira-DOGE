@@ -97,6 +97,9 @@ jobs:
           python3 tools/patch-swap-bulk-anon.py
           python3 tools/patch-swap-bulk-anon.py
           ASAN_OPTIONS=detect_leaks=0 python3 tools/test-swap-bulk-anon.py
+          python3 tools/patch-swap-hot-resv-anon.py
+          python3 tools/patch-swap-hot-resv-anon.py
+          ASAN_OPTIONS=detect_leaks=0 python3 tools/test-swap-hot-resv-anon.py
           python3 tools/patch-memory-shader-cache.py
           python3 tools/patch-memory-shader-cache.py
           ASAN_OPTIONS=detect_leaks=0 python3 tools/test-memory-shader-cache.py
@@ -2375,6 +2378,13 @@ jobs:
             exit 1
           }
           echo "::notice::packaged UCRT copy diagnostic marker verified"
+          for marker in 'MADEIRA_SWAP_HOT_RESV_ANON' '[swap] DOGE hot reserve anonymous'; do
+            LC_ALL=C grep -aFq "$marker" "$APP/$EXECUTABLE" || {
+              echo "::error::packaged app missing hot-reserve policy marker: $marker"
+              exit 1
+            }
+          done
+          echo "::notice::packaged hot-reserve anonymous policy markers verified"
           # Both scoped 0.3.35 backport markers must survive the archive.
           for d in d3d12.dll madeira_d3d12.dll; do
             for marker in 'MADEIRA_D3D12_ROOT_BUF_LEN' '[metal-tex-guard] texture above Direct3D 12 limits'; do
