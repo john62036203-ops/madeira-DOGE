@@ -102,6 +102,7 @@
 #include "wine/asm.h"
 #include "unix_private.h"
 #include "ios_wow.h"
+#include "doge_memmove_diag.h"
 #include "wine/debug.h"
 
 /* defined at the bottom of this file with the [thread-stacks] dumper */
@@ -18758,9 +18759,47 @@ void ios_dump_all_thread_stacks(void)
             extern uint64_t ios_jit_reverse_translate( uint64_t addr, uint64_t *module_base );
             uint64_t mod = 0, pe_va = ios_jit_reverse_translate(st.__pc, &mod);
             if (pe_va)
+            {
+                const char *module = ios_pe_module_name(mod);
                 fprintf(stderr, "[thread-stacks]   pc is PE code: %.32s+0x%llx (base=0x%llx va=0x%llx)\n",
-                        ios_pe_module_name(mod), (unsigned long long)(pe_va - mod),
+                        module, (unsigned long long)(pe_va - mod),
                         (unsigned long long)mod, (unsigned long long)pe_va);
+                /* Read-only FF7/UCRT diagnostic; reuse the existing thread sample.
+                 * The exact 6 instruction signature protects register interpretation.
+                 * No guest data is accessed, no extra thread sampling or suspension.
+                 * Enabled only by a per-session setting; at most 64 records. */
+                uint64_t rva = pe_va - mod;
+                if (rva >= DOGE_COPY_LOOP_RVA && rva <= DOGE_COPY_LOOP_RVA+20 &&
+                    (!strcmp(module, "ucrtbase.dll") || !strcmp(module, "UCRTBASE.dll")))
+                {
+                    const char *enabled = getenv("MADEIRA_DIAG_UCRT_COPY");
+                    if (enabled && !strcmp(enabled, "1"))
+                    {
+                        static unsigned emitted;
+                        uint32_t op[6];
+                        mach_vm_size_t got = 0;
+                        struct doge_copy_sample sample;
+                        uint64_t start_pc = st.__pc - (rva - DOGE_COPY_LOOP_RVA);
+                        if (__atomic_load_n(&emitted, __ATOMIC_RELAXED) < 64 &&
+                            mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)start_pc,
+                                sizeof(op), (mach_vm_address_t)op, &got) == KERN_SUCCESS &&
+                            got == sizeof(op) &&
+                            doge_copy_decode(rva, op, st.__x[11], st.__x[12], st.__x[16],
+                                st.__x[2], &sample) &&
+                            __atomic_fetch_add(&emitted, 1, __ATOMIC_RELAXED) < 64)
+                        {
+                            /* Endpoints form a correlation tag, not a unique call ID.
+                             * No addresses or game data are printed by this probe. */
+                            uint64_t key = st.__x[9] ^ ((st.__x[10] << 17) | (st.__x[10] >> 47));
+                            fprintf(stderr, "[doge-ucrt-copy] sample port=%x loop-bytes=%llu left=%llu "
+                                "tail=%llu key=%08x (forward aligned vector loop only)\n",
+                                threads[i], (unsigned long long)sample.bytes,
+                                (unsigned long long)sample.left, (unsigned long long)sample.tail,
+                                (unsigned)(key ^ (key>>32)));
+                        }
+                    }
+                }
+            }
         }
 
         fp_walk = st.__fp;

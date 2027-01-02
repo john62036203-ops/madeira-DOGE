@@ -19,6 +19,11 @@ jobs:
         run: |
           gcc -D_GNU_SOURCE -O2 -fno-builtin -fno-strict-aliasing -fsanitize=address,undefined candidate.c baseline.c harness.c -o copy-test-asan
           ./copy-test-asan
+      - name: Decode exact loop registers without guest reads
+        working-directory: tools/probes/ucrt-move
+        run: |
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined diag-test.c -o diag-test
+          ./diag-test
       - name: Native AArch64 copy microbenchmark
         working-directory: tools/probes/ucrt-move
         run: |
