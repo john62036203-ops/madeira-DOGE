@@ -25,9 +25,11 @@ workflow = (ROOT / ".github/workflows/build-ipa.yml").read_text()
 
 require(bool(re.search(r'key: "env.MADEIRA_FEX_DISKCACHE".*kind: \.bool, defaultValue: "0"', catalog)),
         "user sees a default-off boolean switch")
-require('fexCache && strcmp(fexCache, "1") == 0' in bridge and
-        "(fexNew && fexNew[0] == '1') || wantsFexCache" in bridge and
-        "if (!wantsFexNew)" in bridge and "if (wantsFexNew)" in bridge,
+selector = (ROOT / "build/madeira_fex_select.h").read_text()
+require("madeira_fex_variant(fexNew, fexCache, elide, avxEnv, use_arm64ec" in bridge and
+        "madeira_fex_exact_one(cache)" in selector and
+        "if (madeira_fex_wants_new(fex, cache))" in selector and
+        'if (have_new) return "xtajit64-fex2612.dll"' in selector,
         "exact opt-in selects 2612; off retains regular backend choice")
 require('CONFIG_DISKCACHE, Enabled ? "1" : "0"' in overlay and
         'CONFIG_DISKCACHEANONCACHING, "0"' in overlay and
@@ -42,7 +44,7 @@ require('if (!IosUnpublished && Region && Region->FileStartVA)' in overlay and
         "nested compilation bypasses cache; cached code uses existing JIT allocator")
 require(build.index('patch-fex-ios-diskcache.py') < build.index('cmake -S "$S"') and
         "FEX-2612 DLL lacks the disk-cache overlay marker" in build and
-        "FEX-2612 disk-cache module missing; preserved the previous release" in workflow,
+        "FEX-2612 disk-cache module missing from packaged app" in workflow,
         "build requires overlay and release requires packaged module")
 if args.fex_source:
     for path, markers in {

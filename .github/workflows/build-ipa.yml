@@ -8,12 +8,12 @@ on:
         required: false
         default: macos-15
       publish-release:
-        description: "madeira-doge: also publish the IPA as a public release build-N (Settings > Updates installs it through SideStore)"
+        description: "Deprecated: public release uses Publish verified Madeira IPA after this build"
         type: boolean
         required: false
         default: false
       release-notes:
-        description: "Text shown with that release in Settings > Updates"
+        description: "Deprecated: enter release notes in Publish verified Madeira IPA"
         required: false
         default: ""
   push:
@@ -36,8 +36,7 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-15' }}
     # contents: write only so the token can see DRAFT releases, which is where
     # the Metal Shader Converter installer is kept (drafts are not public).
-    # Nothing in this job creates, edits or pushes anything, except the
-    # madeira-doge release step at the end, which runs only with publish-release.
+    # Public release is exclusively the separate verified promotion workflow.
     permissions:
       contents: write
       actions: read
@@ -708,6 +707,9 @@ jobs:
           SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
         run: python3 tests/host/check-graphics-pin.py
 
+      - name: Check isolated FEX selection and prefix links
+        run: python3 tests/host/check-fex-variant.py
+
       - name: Check ARM64EC allocator span geometry
         env:
           SDKROOT: ${{ steps.hostllvm.outputs.host-sdk }}
@@ -1215,7 +1217,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: FEX/build-arm64ec
-          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v3
+          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v4
 
       - name: Build xtajit64.dll (FEX fixes, AVX opt-in)
         if: env.MINGW_OK == '1'
@@ -1235,7 +1237,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: FEX/build-arm64ec
-          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v3
+          key: fex-arm64ec-${{ steps.fexrev.outputs.sha }}-v4
 
       # madeira-bcd: FEX's aarch64 WOW64 module (xtajit.dll, the 32-bit CPU
       # backend) was only ever built by hand (build/fex-wow64/build.sh). Built
@@ -2327,15 +2329,27 @@ jobs:
             echo "::error::FEX-2612 disk-cache module missing from packaged app"
             exit 1
           }
-          # The tested regular fallback plus guarded opt-in must reach the IPA.
-          LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$APP/arm64ec-windows/xtajit64.dll" || {
-            echo "::error::packaged regular FEX missing guarded CALL/RET candidate"
-            exit 1
-          }
-          if LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$APP/arm64ec-windows/xtajit64.dll"; then
-            echo "::error::regular FEX unexpectedly contains unrelated PAUSE override"
-            exit 1
+          # Physically separate the clean fallback from the guarded candidate.
+          [ -s "$APP/arm64ec-windows/xtajit64-callret.dll" ] || { echo "::error::CALLRET candidate missing"; exit 1; }
+          cmp "$APP/arm64ec-windows/xtajit64.dll" "$APP/arm64ec-windows/xtajit64-avx.dll"
+          if cmp -s "$APP/arm64ec-windows/xtajit64.dll" "$APP/arm64ec-windows/xtajit64-callret.dll"; then
+            echo "::error::FEX baseline and CALLRET candidate are identical"; exit 1
           fi
+          LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$APP/arm64ec-windows/xtajit64-callret.dll" || {
+            echo "::error::packaged regular FEX missing guarded CALL/RET candidate"; exit 1
+          }
+          if LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$APP/arm64ec-windows/xtajit64.dll"; then
+            echo "::error::clean regular FEX contains experimental CALLRET code"; exit 1
+          fi
+          for module in xtajit64.dll xtajit64-callret.dll; do
+            if LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$APP/arm64ec-windows/$module"; then
+              echo "::error::regular FEX contains unrelated PAUSE override"; exit 1
+            fi
+            for marker in 'rpmalloc-span4 madeira-bcd' 'branch-history-v1 madeira-bcd' 'IosGuestBranchTraceLayout' 'launcher-smc-v1 madeira-bcd'; do
+              LC_ALL=C grep -aFq "$marker" "$APP/arm64ec-windows/$module" || { echo "::error::$module lacks $marker"; exit 1; }
+            done
+          done
+          echo "::notice::packaged clean regular FEX and isolated CALLRET module verified"
           # The opt-in CALL/RET candidate, strict AOT audit, owned seed and bounded profile markers must reach the IPA.
           for marker in 'callret-elide-2612-v1 madeira-doge' '[doge-aot-audit] detail ticket=' '[doge-aot-audit] page-detail ticket=' '[doge-aot-reconcile] format=D035' '[doge-aot-seed] prepared rva=' '[doge-aot-seed] persistent cache hit' '[doge-aot-profile] hints=' '[doge-aot-profile] warm hit rva=' '[doge-aot-profile] saved hints='; do
             LC_ALL=C grep -aFq "$marker" "$APP/arm64ec-windows/xtajit64-fex2612.dll" || {
@@ -2343,7 +2357,7 @@ jobs:
               exit 1
             }
           done
-          echo "::notice::packaged regular FEX CALL/RET and FEX-2612 AOT owned seed and profile markers verified"
+          echo "::notice::packaged isolated regular FEX CALL/RET and FEX-2612 AOT owned seed and profile markers verified"
           ENT="$RUNNER_TEMP/sideload.entitlements"
           /usr/libexec/PlistBuddy -c "Add :com.apple.developer.kernel.increased-memory-limit bool true" \
                                   -c "Add :get-task-allow bool true" "$ENT" > /dev/null
@@ -2412,60 +2426,13 @@ jobs:
           path: build-out/Madeira-0.1.${{ github.run_number }}-unsigned.ipa
           if-no-files-found: ignore
 
-      # madeira-doge: the IPA as release build-N, which Settings > Updates finds and
-      # hands to SideStore. Only when the run was started with publish-release (the
-      # owner's decision: the release is public). The release URL is not printed.
-      # Earlier build-* releases are deleted once the new one is up.
-      - name: Publish the IPA as release build-${{ github.run_number }}
-        # owner's decision (2026-10-28): only builds that carry everything are published;
-        # the vulkan branch is merged into exvs2, so a vulkan-branch build never becomes a release.
-        if: success() && github.repository_owner == 'john62036203-ops' && inputs.publish-release == true && github.ref_name != 'vulkan'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}   # madeira-doge (2026-10-30): the owner's fine-grained token when set; Actions' token got HTTP 403 on release create from build 556
-          NOTES: ${{ inputs.release-notes }}
-        run: |
-          IPA="build-out/Madeira-0.1.${{ github.run_number }}-unsigned.ipa"
-          [ -f "$IPA" ] || { echo "::error::$IPA missing; nothing published"; exit 1; }
-          # An update that advertises the opt-in disk-cache feature must contain
-          # the newly built FEX-2612 DLL; do not replace the last working release
-          # with an IPA whose optional build silently failed.
-          unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\.app/arm64ec-windows/xtajit64-fex2612\.dll$' >/dev/null || {
-            echo "::error::FEX-2612 disk-cache module missing; preserved the previous release"
-            exit 1
-          }
-          # errors go to annotations: this fork's Actions logs are not readable from the
-          # sessions that start these runs, the check-runs annotations are
-          # SideStore's install?url= takes the bundle identifier the downloaded IPA must
-          # have from the URL's file name ("Madeira-0.1.331-unsigned" failed against
-          # com.willfaust.mythicemu, 2026-10-21), so the asset is named after the bundle id.
-          BID="$(unzip -p "$IPA" 'Payload/*.app/Info.plist' > info.plist && plutil -extract CFBundleIdentifier raw -o - info.plist || true)"
-          if [ -n "$BID" ]; then cp "$IPA" "$BID.ipa"; IPA="$BID.ipa"; echo "::notice::release asset named $IPA (SideStore matches the file name)"; fi
-          # madeira-doge: one retry (build 430's create failed with the reason lost -- the
-          # job had already used its 50 annotations), and the failure text is also left
-          # as a commit comment, which the sessions can read through the REST API.
-          ok=0
-          for attempt in 1 2; do
-            if gh release create "build-${{ github.run_number }}" "$IPA" --repo "$GITHUB_REPOSITORY" \
-                 --target "$GITHUB_SHA" --title "Madeira 0.1.${{ github.run_number }}" \
-                 --notes "${NOTES:-Build ${{ github.run_number }}}" >/dev/null 2>release.err; then ok=1; break; fi
-            echo "::error::release create failed (attempt $attempt) :: $(head -c 1500 release.err | tr '\n' ' ')"
-            gh release delete "build-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag >/dev/null 2>&1 || true
-            sleep 20
-          done
-          if [ "$ok" != 1 ]; then
-            gh api "repos/$GITHUB_REPOSITORY" -q '"token check :: permissions \(.permissions // "none")"' 2>&1 | sed 's/^/::notice::/' || true
-            gh api -X POST "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" \
-              -f body="build-${{ github.run_number }}: release create failed: $(head -c 1500 release.err | tr '\n' ' ')" >/dev/null 2>&1 || true
-            exit 1
-          fi
-          echo "::notice::published release build-${{ github.run_number }}"
-          # owner's decision (2026-10-21): keep only the newest build-N release; older
-          # build-* releases and their tags go (the "packs" release is never touched).
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' |
-            grep -E '^build-[0-9]+$' | grep -vx "build-${{ github.run_number }}" |
-            while read -r old; do
-              gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag && echo "removed release $old"
-            done
+      # The build job never creates/replaces/deletes public releases.
+      # The dedicated publish-verified-ipa.yml workflow validates the completed
+      # build artifact and preserves previous builds. Keep the old input for
+      # callers, but never let it bypass verified promotion.
+      - name: Legacy publish input notice
+        if: success() && inputs.publish-release == true
+        run: echo "::notice::Public release requires Publish verified Madeira IPA on main; the artifact is ready for verification."
 
       # Full logs as an artifact -- the annotations above are truncated, and
       # digging them out of the raw job log is painful.

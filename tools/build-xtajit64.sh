@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the ARM64EC FEX module (libarm64ecfex.dll) from the FEX submodule with
 # tools/patch-fex-ios-mapview-selfshared.py and tools/patch-fex-ios-avx.py
-# applied, and ship it as xtajit64.dll (and a copy as xtajit64-avx.dll, which
+# applied, and ship the clean fallback as xtajit64.dll (and a copy as xtajit64-avx.dll, which
 # WineProcessBridge.m links in when a game turns AVX on; the AVX patch is
 # itself gated on MADEIRA_FEX_AVX=1). Since build 231 this replaces upstream's
 # committed module: without the map-notification fix a thread that loads a
@@ -23,6 +23,7 @@ export PATH="$MINGW:$PATH"
 B="${FEX_ARM64EC_BUILD:-$R/FEX/build-arm64ec}"
 SHIP="$R/app/Madeira/arm64ec-windows/xtajit64.dll"
 AVX="$R/app/Madeira/arm64ec-windows/xtajit64-avx.dll"
+CALLRET="$R/app/Madeira/arm64ec-windows/xtajit64-callret.dll"
 CPUF="Source/Windows/Common/CPUFeatures.cpp"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 
@@ -317,6 +318,19 @@ build() {
 build
 git -C FEX checkout -- "$CPUF" FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h Source/Windows/ARM64EC/Module.cpp Source/Windows/ARM64EC/Module.S Source/Windows/Common/InvalidationTracker.h Source/Windows/Common/InvalidationTracker.cpp FEXCore/Source/Interface/IR/PassManager.cpp Source/Windows/Common/Priv.h FEXCore/Source/Interface/Core/CPUID.cpp Source/Windows/ARM64EC/IosJitAlias.cpp FEXCore/Source/Interface/Core/Frontend.cpp FEXCore/Source/Interface/Core/CPUID.h FEXCore/include/FEXCore/Core/CoreState.h FEXCore/Source/Interface/Core/JIT/BranchOps.cpp Source/Windows/ARM64EC/libarm64ecfex.def FEXCore/Source/Interface/Core/CPUBackend.cpp FEXCore/Source/Interface/Core/Core.cpp FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/JIT/JITClass.h
 git -C FEX/External/rpmalloc checkout -- rpmalloc/rpmalloc.c
-cp "$B/Bin/libarm64ecfex.dll" "$SHIP"
-cp "$B/Bin/libarm64ecfex.dll" "$AVX"
-echo "::notice::xtajit64.dll (and xtajit64-avx.dll) built from FEX $(git -C FEX rev-parse --short HEAD) with the map-notification and IntervalsLock self-deadlock fixes, IRCapRIP out of the game's TLS, the TSD-slot TEB for the WinAPI shims, the CPUID index wrap, and the MADEIRA_FEX_AVX opt-in, and shipped"
+# The original clean fallback and the opt-in candidate must not share a binary.
+# Compare exports, then ship the clean fallback through both existing names.
+for variant in "$B.regular-baseline.dll" "$B/Bin/libarm64ecfex.dll"; do
+    llvm-readobj --coff-exports "$variant" | grep 'Name:' | sort > "$variant.exports"
+    test -s "$variant.exports"
+done
+diff -u "$B.regular-baseline.dll.exports" "$B/Bin/libarm64ecfex.dll.exports"
+cp "$B.regular-baseline.dll" "$SHIP"
+cp "$B.regular-baseline.dll" "$AVX"
+cp "$B/Bin/libarm64ecfex.dll" "$CALLRET"
+cmp "$SHIP" "$AVX"
+if cmp -s "$SHIP" "$CALLRET"; then
+    echo "::error::regular fallback and CALLRET candidate are identical"; exit 1
+fi
+echo "DOGE FEX isolated baseline and candidate exports verified"
+echo "::notice::clean xtajit64.dll and xtajit64-avx.dll plus opt-in xtajit64-callret.dll built from FEX $(git -C FEX rev-parse --short HEAD) with the map-notification and IntervalsLock self-deadlock fixes, IRCapRIP out of the game's TLS, the TSD-slot TEB for the WinAPI shims, the CPUID index wrap, and the MADEIRA_FEX_AVX opt-in, and shipped"

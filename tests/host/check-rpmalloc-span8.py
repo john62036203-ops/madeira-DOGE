@@ -57,9 +57,10 @@ restore = build.index("git -C FEX/External/rpmalloc checkout -- rpmalloc/rpmallo
 # rather than the first copy, and require both builds before source restoration.
 baseline_copy = build.index('cp "$B/Bin/libarm64ecfex.dll" "$B.regular-baseline.dll"', apply)
 candidate_compile = build.index('> "$B.regular-elide.log"', baseline_copy)
-ship = build.index('cp "$B/Bin/libarm64ecfex.dll" "$SHIP"')
-ship_avx = build.index('cp "$B/Bin/libarm64ecfex.dll" "$AVX"')
-assert build.index("=== unpatched rebuild") < apply < baseline_copy < candidate_compile < rebuild < restore < ship < ship_avx
+ship = build.index('cp "$B.regular-baseline.dll" "$SHIP"')
+ship_avx = build.index('cp "$B.regular-baseline.dll" "$AVX"')
+ship_candidate = build.index('cp "$B/Bin/libarm64ecfex.dll" "$CALLRET"')
+assert build.index("=== unpatched rebuild") < apply < baseline_copy < candidate_compile < rebuild < restore < ship < ship_avx < ship_candidate
 assert '--span-mb 4' in build[apply:rebuild]
 workflow = (root / '.github/workflows/build-ipa.yml').read_text()
 assert "if b'rpmalloc-span4 madeira-bcd' not in module:" in workflow
