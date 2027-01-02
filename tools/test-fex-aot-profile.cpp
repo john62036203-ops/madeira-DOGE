@@ -25,6 +25,16 @@ int main(){
   assert(!Covered(Range{0x1000,0x1000,false},0x1fff,2));
   assert(IsMain("C:\\games\\SEKIRO.EXE","sekiro.exe")); assert(!IsMain("mysekiro.exe","sekiro.exe"));
   assert(!IsMain("D3D12.dll","D3D12.dll")); assert(!IsMain("",""));
+  assert(ExtentsFit(std::array<uint32_t,4>{0,16,32,64},128));
+  assert(!ExtentsFit(std::array<uint32_t,2>{0,129},128));
+  assert(!ExtentsFit(std::array<uint32_t,2>{UINT32_MAX,1},128));
+  assert(!ExtentsFit(std::array<uint32_t,2>{0,0},128));
+  assert(!ExtentsFit(std::array<uint32_t,3>{0,16,32},128));
+  assert(!ExtentsFit(std::array<uint32_t,0>{},128));
+  std::array<uint8_t,64> host{}; host[0]=48;
+  assert(EntryFits(host,4)&&EntryFits(host,44));
+  assert(!EntryFits(host,0)&&!EntryFits(host,46)&&!EntryFits(host,48));
+  host[0]=65; assert(!EntryFits(host,4)); host[0]=3; assert(!EntryFits(host,4));
   Table t; assert(t.Add(a)); assert(!t.Add(a)); assert(t.Add(b)); assert(t.Add(c)); assert(!t.Add(bad));
   std::array<uint8_t,4*RecordBytes> raw{};
   for(size_t j=0;j<RecordBytes;++j){raw[j]=a[j];raw[RecordBytes+j]=bad[j];raw[2*RecordBytes+j]=b[j];raw[3*RecordBytes+j]=c[j];}
@@ -40,5 +50,5 @@ int main(){
   Budget budget; assert(!budget.Consume(1)); assert(!budget.Consume(MaxWarmHostBytes+16));
   assert(budget.Consume(MaxWarmHostBytes-16));assert(budget.Consume(16));assert(!budget.Consume(16));
   budget={};for(unsigned i=0;i<MaxWarmBlocks;++i)assert(budget.Consume(16));assert(!budget.Fits(16));
-  std::cout<<"PASS: bounded AOT profile records, ASLR, module isolation, immutable range, SHA, torn tails and memory budget\n";
+  std::cout<<"PASS: bounded AOT profile records, ASLR, module isolation, immutable range, SHA, torn tails, extent and entry bounds, and memory budget\n";
 }

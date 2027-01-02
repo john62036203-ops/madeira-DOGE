@@ -20,7 +20,7 @@ At the first true main-executable compilation miss on subsequent launches,
 the ordinary invalidation shared lock protects lookup. The bounded warm pass
 only accepts an existing FOZ hit validated against the same immutable code,
 actual module mapping, SHA and D035 extents, guest pages and entrypoints. It
-never performs new speculative compilation. Normal cache loading, executable
+never performs new speculative compilation. Warm lookups reject anonymous, writable, or out-of-bounds guest extents before hashing, and reject entrypoints at or beyond the native block tail before loading. They do not insert a second copy of the cache blob into the RAM LRU. Normal cache loading, executable
 allocator and lookup publication are used without touching the outer decoder.
 The pass is once per process, no more than 32 lookup attempts, 16 blocks or
 256 KiB host bytes, and a soft 12 ms check between attempts (I/O itself may

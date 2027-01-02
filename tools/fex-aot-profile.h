@@ -78,6 +78,22 @@ template<typename Range> bool Covered(const Range& r,uint64_t start,size_t len) 
   const auto delta=start-r.Base;
   return delta<r.Size && len<=r.Size-delta;
 }
+// Exact bounds for the warm lookup; ordinary demand lookups are unchanged.
+template<typename Extents> bool ExtentsFit(const Extents& extents,uint64_t guestSize) {
+  if(!guestSize || guestSize>MaxGuestBytes || extents.empty() || extents.size()%2) return false;
+  for(size_t i=0;i<extents.size();i+=2) {
+    uint64_t off=extents[i],len=extents[i+1];
+    if(!len || off>=guestSize || len>guestSize-off) return false;
+  }
+  return true;
+}
+// FEX block header's first little-endian word is the offset to the block tail.
+inline bool EntryFits(std::span<const uint8_t> host,uint64_t off) {
+  if(host.size()<8 || off<4 || off%4) return false;
+  uint64_t tail=0;
+  for(unsigned i=0;i<4;++i) tail|=uint64_t(host[i])<<(8*i);
+  return tail<=host.size() && off<tail && tail-off>=4;
+}
 struct Table {
   std::array<Record,MaxRecords> records{};
   size_t count=0;

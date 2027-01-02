@@ -171,5 +171,11 @@ LC_ALL=C grep -aFq 'callret-elide-2612-v1 madeira-doge' "$B/Bin/libarm64ecfex.dl
     echo "::error::FEX-2612 DLL lacks callret-elide marker"
     exit 1
 }
+for marker in '[doge-aot-profile] hints=' '[doge-aot-profile] warm hit rva=' '[doge-aot-profile] saved hints='; do
+    LC_ALL=C grep -aFq "$marker" "$B/Bin/libarm64ecfex.dll" || {
+        echo "::error::FEX-2612 DLL lacks profile marker: $marker"
+        exit 1
+    }
+done
 cp "$B/Bin/libarm64ecfex.dll" "$OUT"
 echo "::notice::xtajit64-fex2612.dll built from $FEX_TAG + Madeira iOS changes ($applied overlays${skipped:+, skipped:$skipped}); used only with env.MADEIRA_FEX_2612 = 1"

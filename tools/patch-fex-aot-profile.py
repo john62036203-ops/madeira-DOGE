@@ -111,6 +111,36 @@ edit(disk,'''    uint64_t Available = RangeInfo.Base + RangeInfo.Size - GuestRIP
     // For optional warm lookups, never hash outside the independently checked
     // contiguous guest bytes. Normal lookup (zero) retains original behavior.
     if(WarmGuestLimit) Available=std::min(Available,WarmGuestLimit);''')
+# Guard the only warm entry path before it can invoke the anonymous decoder.
+edit(disk,'''    if (Region && Region->FileStartVA) {
+      struct __attribute__((packed)) {
+        uint64_t GuestOffset;''',
+'''#ifdef FEX_IOS_HOST
+    if (WarmGuestLimit && (!Region || !Region->FileStartVA || Validation ||
+        WarmGuestLimit>DogeAotProfile::MaxGuestBytes)) return std::nullopt;
+#endif
+    if (Region && Region->FileStartVA) {
+      struct __attribute__((packed)) {
+        uint64_t GuestOffset;''')
+edit(disk,'''    if(WarmGuestLimit) Available=std::min(Available,WarmGuestLimit);''',
+'''#ifdef FEX_IOS_HOST
+    if(WarmGuestLimit && !DogeAotProfile::Covered(RangeInfo,GuestRIP,WarmGuestLimit))
+      return std::nullopt;
+#endif
+    if(WarmGuestLimit) Available=std::min(Available,WarmGuestLimit);''')
+edit(disk,'''      if (Available < EntryUnderReview->GuestSize) {
+        continue;
+      }''',
+'''      if (Available < EntryUnderReview->GuestSize) {
+        continue;
+      }
+#ifdef FEX_IOS_HOST
+      if(WarmGuestLimit && !DogeAotProfile::ExtentsFit(EntryUnderReview->GuestExtents,
+                                                    EntryUnderReview->GuestSize)) continue;
+#endif''')
+# A one-shot warm read does not add a second copy of the blob to the RAM LRU.
+edit(disk,'''    bool StoreInMemory = !FoundInLRU;''',
+'''    bool StoreInMemory = !FoundInLRU && !WarmGuestLimit;''')
 # Reject unusually large cached blobs before allocating a warm hit, not after.
 edit(disk,'''    uint32_t EntrySizeWithoutGuestCode = Entry.Size - Entry.GuestSize;''',
 '''    if(WarmGuestLimit && (Entry.GuestSize>WarmGuestLimit || Entry.Size>384*1024)) return std::nullopt;
@@ -236,8 +266,8 @@ edit(core,anchor,'''    if (auto HostCode = Thread->LookupCache->FindBlock(Threa
             if(RIP<Main->BeginVA || RIP>=Main->EndVA || IosJitReverseTranslate(RIP)!=RIP ||
                 !Mapping || Mapping->FileStartVA!=Main->FileStartVA || Mapping->FileInfo.FileId!=Main->FileInfo.FileId ||
                 !Covered(SyscallHandler->QueryGuestExecutableRange(Thread,RIP),RIP,1) ||
-                Warm->EntryPointHostOffsets[i]>=Warm->HostCode.size() ||
-                Warm->EntryPointHostOffsets[i]%4 || Thread->LookupCache->FindBlock(Thread,RIP)) Valid=false;
+                !EntryFits({reinterpret_cast<const uint8_t*>(Warm->HostCode.data()),Warm->HostCode.size()},
+                           Warm->EntryPointHostOffsets[i]) || Thread->LookupCache->FindBlock(Thread,RIP)) Valid=false;
             if(RIP==Target) Found=true;
           }
           if(!Valid || !Found) continue;
