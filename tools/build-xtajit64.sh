@@ -295,7 +295,8 @@ build() {
     }
     cp "$B/Bin/libarm64ecfex.dll" "$B.regular-baseline.dll"
     sha256sum "$B.regular-baseline.dll" || shasum -a 256 "$B.regular-baseline.dll"
-    if LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$B.regular-baseline.dll" ||
+    if LC_ALL=C grep -aFq '[DOGE callret no-stack]' "$B.regular-baseline.dll" ||
+       LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$B.regular-baseline.dll" ||
        LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$B.regular-baseline.dll"; then
         echo "::error::baseline does not match stable fallback contract"; exit 1
     fi
@@ -304,10 +305,13 @@ build() {
     python3 "$R/tools/test-fex2607-callret-av-guard.py"
     python3 "$R/tools/patch-fex-ios-callret-elide.py" "$R/FEX"
     python3 "$R/tools/patch-fex2607-callret-av-guard.py" "$R/FEX"
+    python3 "$R/tools/test-fex2607-callret-nostack.py" "$R/FEX"
+    python3 "$R/tools/patch-fex2607-callret-nostack.py" "$R/FEX"
     cmake --build "$B" --target arm64ecfex -j"$JOBS" > "$B.regular-elide.log" 2>&1 || {
         tail -120 "$B.regular-elide.log"; exit 1;
     }
-    if ! LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$B/Bin/libarm64ecfex.dll" ||
+    if ! LC_ALL=C grep -aFq '[DOGE callret no-stack]' "$B/Bin/libarm64ecfex.dll" ||
+       ! LC_ALL=C grep -aFq 'callret-elide-v1 madeira-bcd enabled=' "$B/Bin/libarm64ecfex.dll" ||
        LC_ALL=C grep -aFq '[fex-pause] PAUSE is YIELD and every' "$B/Bin/libarm64ecfex.dll"; then
         echo "::error::candidate missing elision or enabled unrelated PAUSE overlay"; exit 1
     fi
@@ -316,7 +320,7 @@ build() {
 }
 
 build
-git -C FEX checkout -- "$CPUF" FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h Source/Windows/ARM64EC/Module.cpp Source/Windows/ARM64EC/Module.S Source/Windows/Common/InvalidationTracker.h Source/Windows/Common/InvalidationTracker.cpp FEXCore/Source/Interface/IR/PassManager.cpp Source/Windows/Common/Priv.h FEXCore/Source/Interface/Core/CPUID.cpp Source/Windows/ARM64EC/IosJitAlias.cpp FEXCore/Source/Interface/Core/Frontend.cpp FEXCore/Source/Interface/Core/CPUID.h FEXCore/include/FEXCore/Core/CoreState.h FEXCore/Source/Interface/Core/JIT/BranchOps.cpp Source/Windows/ARM64EC/libarm64ecfex.def FEXCore/Source/Interface/Core/CPUBackend.cpp FEXCore/Source/Interface/Core/Core.cpp FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/JIT/JITClass.h
+git -C FEX checkout -- "$CPUF" Source/Windows/Common/CallRetStack.h FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h Source/Windows/ARM64EC/Module.cpp Source/Windows/ARM64EC/Module.S Source/Windows/Common/InvalidationTracker.h Source/Windows/Common/InvalidationTracker.cpp FEXCore/Source/Interface/IR/PassManager.cpp Source/Windows/Common/Priv.h FEXCore/Source/Interface/Core/CPUID.cpp Source/Windows/ARM64EC/IosJitAlias.cpp FEXCore/Source/Interface/Core/Frontend.cpp FEXCore/Source/Interface/Core/CPUID.h FEXCore/include/FEXCore/Core/CoreState.h FEXCore/Source/Interface/Core/JIT/BranchOps.cpp Source/Windows/ARM64EC/libarm64ecfex.def FEXCore/Source/Interface/Core/CPUBackend.cpp FEXCore/Source/Interface/Core/Core.cpp FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp FEXCore/Source/Interface/Core/JIT/MiscOps.cpp FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp FEXCore/Source/Interface/Core/JIT/JIT.cpp FEXCore/Source/Interface/Core/JIT/JITClass.h
 git -C FEX/External/rpmalloc checkout -- rpmalloc/rpmalloc.c
 # The original clean fallback and the opt-in candidate must not share a binary.
 # Compare exports, then ship the clean fallback through both existing names.

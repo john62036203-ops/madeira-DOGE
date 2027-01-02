@@ -2361,6 +2361,15 @@ jobs:
               LC_ALL=C grep -aFq "$marker" "$APP/arm64ec-windows/$module" || { echo "::error::$module lacks $marker"; exit 1; }
             done
           done
+          LC_ALL=C grep -aFq '[DOGE callret no-stack]' "$APP/arm64ec-windows/xtajit64-callret.dll" || {
+            echo "::error::isolated CALLRET module missing no-stack lifecycle marker"; exit 1
+          }
+          for module in xtajit64.dll xtajit64-avx.dll xtajit64-fex2612.dll; do
+            if LC_ALL=C grep -aFq '[DOGE callret no-stack]' "$APP/arm64ec-windows/$module"; then
+              echo "::error::no-stack overlay leaked to $module"; exit 1
+            fi
+          done
+          echo "::notice::packaged isolated CALLRET no-stack marker verified"
           echo "::notice::packaged clean regular FEX and isolated CALLRET module verified"
           # The opt-in CALL/RET candidate, strict AOT audit, owned seed and bounded profile markers must reach the IPA.
           for marker in 'callret-elide-2612-v1 madeira-doge' '[doge-aot-audit] detail ticket=' '[doge-aot-audit] page-detail ticket=' '[doge-aot-reconcile] format=D035' '[doge-aot-seed] prepared rva=' '[doge-aot-seed] persistent cache hit' '[doge-aot-profile] hints=' '[doge-aot-profile] warm hit rva=' '[doge-aot-profile] saved hints='; do
